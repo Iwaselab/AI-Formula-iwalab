@@ -6,48 +6,122 @@ from std_msgs.msg import Float32
 
 
 class RearPotentiometer(Node):
+
     def __init__(self):
         super().__init__('rear_potentiometer')
+
         buffer_size = 10
-        self.can_sub = self.create_subscription(Frame, 'sub_can', self.can_frame_callback, buffer_size)
-        self.angle_pub = self.create_publisher(Float32, 'pub_rear_wheel_yaw', buffer_size)
+
+        # Subscriber：CANデータの受信
+        self.can_sub = self.create_subscription(
+            Frame,
+            'sub_can',
+            self.can_frame_callback,
+            buffer_size
+        )
+
+        # Publisher：LPF前の角度
+        self.angle_pub = self.create_publisher(
+            Float32,
+            'pub_rear_wheel_yaw',
+            buffer_size
+        )
+
+        # ★追加：Publisher：LPF後の角度
+        self.angle_lpf_pub = self.create_publisher(
+            Float32,
+            'pub_rear_wheel_yaw_lpf',
+            buffer_size
+        )
+
+        # -------- LPF parameters -------- #
+
+        Fs = 100.0       # サンプリング周波数 [Hz]
+        Fc = 1.9        # カットオフ周波数 [Hz]
+
+        dt = 1.0 / Fs    # サンプリング周期 [s]
+        tau = 1.0 / (2.0 * math.pi * Fc)  # 時定数 [s]
+
+        # フィルタ係数
+        self.alpha = dt / (tau + dt)
+
+        # 前回のフィルタ出力値
+        self.y_prev = None
 
     def can_frame_callback(self, msg):
+
         potentio_val = 0.0
-        # ---Voltage to Angle---#
-        # msg.data[1]:0  ,msg.data[0]:0   ~ msg.data[1]:1  ,msg.data[0]:90  -> CCW -30 ~ 0 deg
-        # msg.data[1]:255,msg.data[0]:255 ~ msg.data[1]:254,msg.data[0]:200 -> CW 0 ~ 30 deg
+        # -------- Voltage to Angle -------- #
 
-        val_to_deg_ccw = 0.087  # CCW 30 / 345(Voltage Range) = 0.087
-        val_to_deg_cw = 0.097  # CW 30 / 310(Voltage Range) = 0.097
-        max_val = 255  # max value in msg.data[0]
+        val_to_deg_ccw = 0.087
+        val_to_deg_cw = 0.097
+        max_val = 255
 
-        if msg.id == 0x11:  # CANID 0x11 potentiometer
-            if msg.data[1] == 0:  # CCW 0 ~ 22.17 deg
+        if msg.id == 0x11:
+
+            if msg.data[1] == 0:
                 potentio_val = -(msg.data[0] * val_to_deg_ccw)
-            elif msg.data[1] == 1:  # CCW 22.17 ~ 30 deg
+
+            elif msg.data[1] == 1:
                 potentio_val = -((msg.data[0] + max_val) * val_to_deg_ccw)
-            elif msg.data[1] == 255:  # CW 0 ~ 24.68 deg
+
+            elif msg.data[1] == 255:
                 potentio_val = (max_val - msg.data[0]) * val_to_deg_cw
-            elif msg.data[1] == 254:  # CW 24.68 ~ 30 deg
+
+            elif msg.data[1] == 254:
                 potentio_val = ((max_val - msg.data[0]) + max_val) * val_to_deg_cw
+
             else:
-                self.get_logger().error(f"{msg.data[1]} is an unexpected value !")
+                self.get_logger().error(
+                    f"{msg.data[1]} is an unexpected value !"
+                )
                 return
 
-            potentio_val = math.radians(potentio_val)  # deg to rad
+            # degからradに変換
+            potentio_val = math.radians(potentio_val)
+
+            # -------- Raw data Publish -------- #
+            # ★追加：LPF前の角度をPublish
+
             angle_msg = Float32()
-            angle_msg.data = potentio_val
+            angle_msg.data = float(potentio_val)
             self.angle_pub.publish(angle_msg)
+
+            # -------- Low-pass filter -------- #
+
+            # 初回受信時の初期値設定
+            if self.y_prev is None:
+                self.y_prev = potentio_val
+
+            # 一次遅れローパスフィルタ
+            filtered_yaw = (
+                self.alpha * potentio_val
+                + (1.0 - self.alpha) * self.y_prev
+            )
+
+            # 次回のLPF計算のために保存
+            self.y_prev = filtered_yaw
+
+            # -------- LPF data Publish -------- #
+            # ★追加：LPF後の角度をPublish
+
+            angle_lpf_msg = Float32()
+            angle_lpf_msg.data = float(filtered_yaw)
+            self.angle_lpf_pub.publish(angle_lpf_msg)
 
 
 def main(args=None):
+
     rclpy.init(args=args)
+
     rear_potentiometer = RearPotentiometer()
+
     rclpy.spin(rear_potentiometer)
+
     rear_potentiometer.destroy_node()
     rclpy.shutdown()
 
 
 if __name__ == '__main__':
     main()
+    

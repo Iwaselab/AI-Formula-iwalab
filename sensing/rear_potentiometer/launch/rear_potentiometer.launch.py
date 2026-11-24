@@ -16,6 +16,10 @@ def generate_launch_description():
         emulate_tty=True,
         remappings=[
             ("pub_rear_wheel_yaw", TOPIC_NAMES["sensing"]["rear_potentiometer"]),
+
+            # ★追加：LPF後のキャスタ角度
+            ("pub_rear_wheel_yaw_lpf", TOPIC_NAMES["sensing"]["rear_potentiometer"] + "_lpf"),
+
             ("sub_can", TOPIC_NAMES["sensing"]["input_can_data"]),
         ],
     )
