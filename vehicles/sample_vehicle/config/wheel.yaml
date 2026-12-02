@@ -4,3 +4,10 @@
       diameter: 0.254  #[m]
       tread: 0.60      #[m]
       gear_ratio: 1.0
+    caster:
+      diameter: 0.250  #[m]
+      wheelbase: 0.761 #[m] (前輪車軸〜後部キャスタ操舵回転軸)
+      trail: 0.019     #[m]
+      range_of_motion: 15 #[deg] (±15 deg．合計で30 deg)
+    vehicle:
+      max_width: 0.6822 #[m]
