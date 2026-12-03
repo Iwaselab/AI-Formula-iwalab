@@ -27,7 +27,11 @@ The rear caster swivel follows the contact-point direction estimated from
 This is a kinematic approximation driven by commanded velocity, not a measured
 Gazebo body velocity or a tire/contact dynamics model. The time constant is an
 initial assumption for later identification, not a measured hardware
-parameter.
+parameter. The current swivel angle is read from `/joint_states` so each
+trajectory starts from the simulated joint position. Below the default
+contact-speed threshold of 0.05 m/s, or after `cmd_vel` times out, the caster
+holds that angle instead of returning to zero. The threshold can be overridden
+with `caster_hold_speed_threshold:=...`.
 
 ### If you want to use a gamepad in the simulator
 1. Change the value of `control/speed_command/gamepad` from `"/aiformula_control/gamepad/cmd_vel"`

@@ -16,7 +16,12 @@ import math
 
 import pytest
 
-from sample_simulator.rear_caster_model import caster_target_angle, first_order_step
+from sample_simulator.rear_caster_model import (
+    caster_target_angle,
+    first_order_step,
+    first_order_steps,
+)
+from sample_simulator.rear_caster_model import caster_target_angle_or_hold
 
 
 def test_caster_target_tracks_rear_wheel_lateral_velocity():
@@ -32,24 +37,101 @@ def test_caster_target_tracks_rear_wheel_lateral_velocity():
     assert angle == pytest.approx(math.atan2(-0.078, 1.0))
 
 
-def test_caster_target_is_limited_and_handles_reverse_motion():
+def test_caster_target_saturates_in_both_turn_directions():
     limit = math.radians(15.0)
-    angle = caster_target_angle(
-        linear_x=-1.0,
+    left_turn = caster_target_angle(
+        linear_x=1.0,
         linear_y=0.0,
-        angular_z=0.0,
+        angular_z=1.0,
+        wheelbase=0.761,
+        trail=0.019,
+        steering_limit=limit,
+    )
+    right_turn = caster_target_angle(
+        linear_x=1.0,
+        linear_y=0.0,
+        angular_z=-1.0,
         wheelbase=0.761,
         trail=0.019,
         steering_limit=limit,
     )
 
-    assert angle == pytest.approx(0.0)
+    assert left_turn == pytest.approx(-limit)
+    assert right_turn == pytest.approx(limit)
+
+
+def test_caster_holds_below_speed_threshold_and_tracks_above_it():
+    current_angle = 0.1
+    held_target = caster_target_angle_or_hold(
+        current_angle=current_angle,
+        command_is_fresh=True,
+        linear_x=0.049,
+        linear_y=0.0,
+        angular_z=0.0,
+        wheelbase=0.761,
+        trail=0.019,
+        steering_limit=math.radians(15.0),
+        hold_speed_threshold=0.05,
+    )
+    moving_target = caster_target_angle_or_hold(
+        current_angle=current_angle,
+        command_is_fresh=True,
+        linear_x=0.051,
+        linear_y=0.0,
+        angular_z=0.0,
+        wheelbase=0.761,
+        trail=0.019,
+        steering_limit=math.radians(15.0),
+        hold_speed_threshold=0.05,
+    )
+
+    assert held_target == pytest.approx(current_angle)
+    assert first_order_step(current_angle, held_target, 1.0 / 30.0, 0.5) == pytest.approx(
+        current_angle)
+    assert moving_target == pytest.approx(0.0)
+
+
+def test_caster_holds_when_command_times_out():
+    current_angle = -0.08
+    target = caster_target_angle_or_hold(
+        current_angle=current_angle,
+        command_is_fresh=False,
+        linear_x=1.0,
+        linear_y=0.0,
+        angular_z=1.0,
+        wheelbase=0.761,
+        trail=0.019,
+        steering_limit=math.radians(15.0),
+        hold_speed_threshold=0.05,
+    )
+
+    assert target == pytest.approx(current_angle)
 
 
 def test_first_order_step_has_expected_time_constant_response():
     result = first_order_step(0.0, 1.0, 0.5, 0.5)
 
     assert result == pytest.approx(1.0 - math.exp(-1.0))
+
+
+def test_first_order_steps_preserve_response_and_bound_each_step():
+    time_constant = 0.5
+    maximum_angle_step = math.radians(2.0) - 0.001
+    maximum_step_dt = -time_constant * math.log1p(
+        -maximum_angle_step / (2.0 * math.radians(15.0)))
+    samples = first_order_steps(
+        -math.radians(15.0),
+        math.radians(15.0),
+        0.19,
+        time_constant,
+        maximum_step_dt,
+    )
+
+    angle_steps = [abs(after - before) for before, after in zip(
+        [-math.radians(15.0)] + samples[:-1], samples)]
+    assert max(angle_steps) <= maximum_angle_step
+    assert samples[-1] == pytest.approx(
+        first_order_step(-math.radians(15.0), math.radians(15.0), 0.19, time_constant))
 
 
 def test_first_order_step_handles_zero_time_and_zero_time_constant():

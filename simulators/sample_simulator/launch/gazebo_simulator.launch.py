@@ -55,6 +55,11 @@ def generate_launch_description():
             default_value="0.5",
             description="Temporary first-order time constant for the rear caster [s]",
         ),
+        DeclareLaunchArgument(
+            "caster_hold_speed_threshold",
+            default_value="0.05",
+            description="Hold rear caster angle below this contact speed [m/s]",
+        ),
     )
 
     tf_static_publisher = IncludeLaunchDescription(
@@ -111,6 +116,7 @@ def generate_launch_description():
         parameters=[{
             'use_sim_time': LaunchConfiguration('use_sim_time'),
             'time_constant': LaunchConfiguration('caster_time_constant'),
+            'hold_speed_threshold': LaunchConfiguration('caster_hold_speed_threshold'),
             'wheelbase': 0.761,
             'trail': 0.019,
             'steering_limit': 0.261799,
