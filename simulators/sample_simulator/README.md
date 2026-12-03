@@ -16,6 +16,19 @@ To start simulator:
   ros2 launch sample_simulator gazebo_simulator.launch.py
   ```
 
+The rear caster swivel follows the contact-point direction estimated from
+`cmd_vel` through a temporary first-order lag. Its initial time constant is
+0.5 s and can be overridden while launching, for example:
+
+  ```bash
+  ros2 launch sample_simulator gazebo_simulator.launch.py caster_time_constant:=0.8
+  ```
+
+This is a kinematic approximation driven by commanded velocity, not a measured
+Gazebo body velocity or a tire/contact dynamics model. The time constant is an
+initial assumption for later identification, not a measured hardware
+parameter.
+
 ### If you want to use a gamepad in the simulator
 1. Change the value of `control/speed_command/gamepad` from `"/aiformula_control/gamepad/cmd_vel"`
 to `"/cmd_vel"` in `sample_launchers/config/topic_list.yaml`

@@ -15,18 +15,19 @@
                params="caster_back
                        x y z roll pitch yaw">
     <xacro:property name="MESH_FILE" value="package://sample_vehicle/xacro/meshes/tire.dae"/>
-    <xacro:property name="SCALE" value="0.125"/>
+    <xacro:property name="THICKNESS_SCALE" value="0.0411"/>
+    <xacro:property name="SIZE_SCALE" value="0.125"/>
     <link name="${caster_back}_link">
       <visual>
         <origin xyz="${x} ${y} ${z}" rpy="${roll} ${pitch} ${yaw}"/>
         <geometry>
-          <mesh filename="${MESH_FILE}" scale="${SCALE} ${SCALE} ${SCALE}"/>
+          <mesh filename="${MESH_FILE}" scale="${THICKNESS_SCALE} ${SIZE_SCALE} ${SIZE_SCALE}"/>
         </geometry>
       </visual>
       <collision>
         <origin xyz="${x} ${y} ${z}" rpy="${roll} ${pitch} ${yaw}"/>
         <geometry>
-          <mesh filename="${MESH_FILE}" scale="${SCALE} ${SCALE} ${SCALE}"/>
+          <mesh filename="${MESH_FILE}" scale="${THICKNESS_SCALE} ${SIZE_SCALE} ${SIZE_SCALE}"/>
         </geometry>
         <!-- <origin xyz="0.0  0.001  0.0" rpy="0.0  0.0  0.0"/>
         <geometry>

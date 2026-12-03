@@ -1,3 +1,17 @@
+# Copyright 2026 AI-Formula-iwalab contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 import os.path as osp
 from launch import LaunchDescription
 from launch.actions import (
@@ -35,6 +49,11 @@ def generate_launch_description():
             "use_sim_time",
             default_value="true",
             description="If true, use simulation (Gazebo) clock",
+        ),
+        DeclareLaunchArgument(
+            "caster_time_constant",
+            default_value="0.5",
+            description="Temporary first-order time constant for the rear caster [s]",
         ),
     )
 
@@ -84,6 +103,21 @@ def generate_launch_description():
         }],
     )
 
+    rear_caster_lag = Node(
+        package='sample_simulator',
+        executable='rear_caster_lag',
+        name='rear_caster_lag',
+        output='screen',
+        parameters=[{
+            'use_sim_time': LaunchConfiguration('use_sim_time'),
+            'time_constant': LaunchConfiguration('caster_time_constant'),
+            'wheelbase': 0.761,
+            'trail': 0.019,
+            'steering_limit': 0.261799,
+            'update_rate': 30.0,
+        }],
+    )
+
     return LaunchDescription([
         *launch_args,
         tf_static_publisher,
@@ -91,4 +125,5 @@ def generate_launch_description():
         gzclient,
         set_use_sim_time,
         traffic_light_controller,
+        rear_caster_lag,
     ])

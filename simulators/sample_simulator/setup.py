@@ -18,6 +18,7 @@ setup(
     entry_points={
         'console_scripts': [
             'traffic_light_controller = sample_simulator.traffic_light_controller:main',
+            'rear_caster_lag = sample_simulator.rear_caster_lag:main',
         ],
     },
 )

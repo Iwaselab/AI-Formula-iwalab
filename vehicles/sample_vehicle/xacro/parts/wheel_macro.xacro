@@ -15,7 +15,7 @@
                params="wheel
                        x y z roll pitch yaw">
     <xacro:property name="MESH_FILE" value="package://sample_vehicle/xacro/meshes/tire.dae"/>
-    <xacro:property name="THICKNESS_SCALE" value="0.05"/>
+    <xacro:property name="THICKNESS_SCALE" value="0.0411"/>
     <xacro:property name="SIZE_SCALE" value="0.127"/>
     <link name="${wheel}_link">
       <visual>
