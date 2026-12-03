@@ -21,11 +21,13 @@ from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Float32
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from sample_simulator.rear_caster_model import (
     caster_target_angle_or_hold,
     first_order_steps,
+    simulated_joint_angle_to_hardware_yaw,
 )
 
 
@@ -38,6 +40,8 @@ class RearCasterLag(Node):
         self.declare_parameter('input_topic', '/aiformula_control/extremum_seeking_mpc/cmd_vel')
         self.declare_parameter('output_topic', '/ai_car1/caster/set_joint_trajectory')
         self.declare_parameter('joint_state_topic', '/joint_states')
+        self.declare_parameter(
+            'yaw_topic', '/aiformula_sensing/rear_potentiometer/yaw')
         self.declare_parameter('wheelbase', 0.761)
         self.declare_parameter('trail', 0.019)
         self.declare_parameter('steering_limit', math.radians(15.0))
@@ -88,6 +92,8 @@ class RearCasterLag(Node):
         self._last_update_time = self.get_clock().now()
         self._publisher = self.create_publisher(
             JointTrajectory, self.get_parameter('output_topic').value, 10)
+        self._yaw_publisher = self.create_publisher(
+            Float32, self.get_parameter('yaw_topic').value, 10)
         self._subscription = self.create_subscription(
             Twist, self.get_parameter('input_topic').value, self._on_command, 10)
         self._joint_state_subscription = self.create_subscription(
@@ -113,6 +119,11 @@ class RearCasterLag(Node):
                 self.get_logger().warning(
                     'Joint state does not contain caster_swivel_joint position')
                 self._joint_state_warned = True
+            return
+
+        yaw_message = Float32()
+        yaw_message.data = simulated_joint_angle_to_hardware_yaw(self._measured_angle)
+        self._yaw_publisher.publish(yaw_message)
 
     def _update(self) -> None:
         now = self.get_clock().now()

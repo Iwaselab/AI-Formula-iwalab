@@ -85,6 +85,11 @@ def caster_target_angle_or_hold(
         linear_x, linear_y, angular_z, wheelbase, trail, steering_limit)
 
 
+def simulated_joint_angle_to_hardware_yaw(joint_angle: float) -> float:
+    """Convert Gazebo's counterclockwise-positive yaw to the hardware convention."""
+    return -joint_angle
+
+
 def first_order_step(current: float, target: float, dt: float, time_constant: float) -> float:
     """Advance a first-order lag by dt seconds."""
     if dt <= 0.0:

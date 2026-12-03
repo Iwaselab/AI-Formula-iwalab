@@ -20,6 +20,7 @@ from sample_simulator.rear_caster_model import (
     caster_target_angle,
     first_order_step,
     first_order_steps,
+    simulated_joint_angle_to_hardware_yaw,
 )
 from sample_simulator.rear_caster_model import caster_target_angle_or_hold
 
@@ -58,6 +59,13 @@ def test_caster_target_saturates_in_both_turn_directions():
 
     assert left_turn == pytest.approx(-limit)
     assert right_turn == pytest.approx(limit)
+
+
+def test_simulated_joint_yaw_uses_hardware_clockwise_positive_convention():
+    assert simulated_joint_angle_to_hardware_yaw(math.radians(12.0)) == pytest.approx(
+        math.radians(-12.0))
+    assert simulated_joint_angle_to_hardware_yaw(math.radians(-12.0)) == pytest.approx(
+        math.radians(12.0))
 
 
 def test_caster_holds_below_speed_threshold_and_tracks_above_it():

@@ -7,6 +7,7 @@ This package provides a sample simulator for AIFormula.
 #### Acquirable data：
 * camera data
 * odometry data
+* rear caster yaw (`/aiformula_sensing/rear_potentiometer/yaw`, `std_msgs/Float32`, rad)
 
 You can control the mobility of the simulator topic: `/cmd_vel`
 
@@ -32,6 +33,8 @@ trajectory starts from the simulated joint position. Below the default
 contact-speed threshold of 0.05 m/s, or after `cmd_vel` times out, the caster
 holds that angle instead of returning to zero. The threshold can be overridden
 with `caster_hold_speed_threshold:=...`.
+The hardware yaw topic uses clockwise-positive angles, so the Gazebo joint angle
+is sign-inverted when published on that topic.
 
 ### If you want to use a gamepad in the simulator
 1. Change the value of `control/speed_command/gamepad` from `"/aiformula_control/gamepad/cmd_vel"`
