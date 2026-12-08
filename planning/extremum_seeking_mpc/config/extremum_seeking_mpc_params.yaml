@@ -1,39 +1,45 @@
 /**:
   ros__parameters:
-    control_period: 0.01 #[s]
-    buffer_size: 10
+    # ===== 基本 =====
+    control_period: 0.02        # [s] 制御周期(50 Hz)。plan が間に合わなければ 0.03〜0.04 に伸ばす
+    buffer_size: 10             # ROS の購読/配信キュー長。通常は変えない
 
-    horizon_times: [2.0, 3.0, 4.0] #[s]
-    planned_speed: [2.0, 0.0] # linear_velocity[m/s], angular_velocity[rad/s]
-    stop_sign_class_id: 5
-    go_sign_class_id: 6
-    decel_bbox_width_start: 15.0
-    stop_bbox_width_threshold: 45.0
-    min_velocity_scale: 0.2
-    curvature_gain: 1.0
-    yaw_rate_gain: 1.0
-    benefit_gain: 3.0
-    command_curvature_point: 1 # 実車指令に使う曲率の点番号（1、2、または3）
-    counter_steer_enabled: true # 切り終わりの逆ハンドルを有効化
-    counter_steer_curvature_limit: 0.03 # 逆ハンドル時の曲率上限 [rad/m]
-    counter_steer_min_peak_difference: 0.005 # 逆ハンドル判定に必要な曲率差 [rad/m]
-    
+    planned_speed: [3.0, 0.0]   # [直進速度 m/s, 角速度 rad/s]。使われるのは第1要素(直進速度)のみ
+    yaw_rate_gain: 0.4          # 指令ヨーレートに掛ける倍率。下げる=旋回が穏やか(曲がり不足に注意)、上げる=機敏
+
+    # ===== 標識による停止/発進 =====
+    stop_sign_class_id: 5       # 停止標識のクラス ID
+    go_sign_class_id: 6         # 発進標識のクラス ID
+    decel_bbox_width_start: 15.0      # [px] 停止標識の bbox 幅がこの値を超えたら減速開始
+    stop_bbox_width_threshold: 45.0   # [px] この幅以上で完全停止。小さくする=手前で止まる
+    min_velocity_scale: 0.2     # 停止直前までの最低速度倍率(0〜1)。減速中はこの倍率まで下がる
+
+    # ===== カーブ時の減速 =====
     velocity_control:
-      deceleration_angle_maximum: 0.267  # R=15m, v=2.0m/s, horizon[0]=2.0sで計算
-      deceleration_gain: 0.5
+      eval_dt: 0.5                      # [s] 「この時間で何 rad 曲がるか」を見積もる時間幅
+      deceleration_angle_maximum: 0.12  # [rad] 見積もり旋回角がこれを超えると減速。小さくする=早めに減速
+      deceleration_gain: 2.0            # 超過 1 rad あたりの減速量 [m/s]。大きくする=強く減速
 
-    prediction:
-      integration_dt: 0.01
-      velocity_response_time: 0.0  # 速度追従時定数 (0.0で即時追従)
-      yaw_rate_response_time: 0.0  # 旋回角速度追従時定数 (0.0で即時追従)
+    # ===== 白線の折れ線化 =====
+    lane:
+      max_point_length: 14.0    # [m] 車両からこの距離までの白線点だけ使う。短い=遠方のノイズに強いが先が見えない
+      width: 3.5                # [m] 車線幅。片側の白線しか見えないとき、反対側をこの幅で補う。実コース幅(3.5m)に合わせる
+      min_segment_length: 0.2   # [m] これより近い点は間引く。大きい=折れ線が粗く滑らか、小さい=点群に忠実
+      max_gap: 1.5              # [m] これ以上離れた点へは線をつなげない(偽の線分防止)。白線が途切れがちなら大きくする
 
-    # Note: トルク制御（動力学モデル）用のパラメータ（速度指令制御では不要）
-    # vehicle:
-    #   mass: 70.00
-    #   yaw_inertia: 5.00
-    # wheel:
-    #   diameter: 0.254
-    #   tread: 0.60
-    # motor:
-    #   wheel_torque_per_amp: 1.00
-    #   current_limit_amp: 50.0
+    # ===== サンプリング MPC(2区間曲率: κ1=指令、κ2=先読み)=====
+    sampling:
+      curvature_limit: 0.30     # [rad/m] 曲率の上限(R_min=2.9 m 相当)。実車の最小旋回半径に合わせる
+      num_candidates: 21        # 軸ごとの曲率候補数(奇数)。総数は 21×21=441。増やす=解像度向上だが計算が重い
+      horizon_min_distance: 1.0 # [m] 評価する最も近い点の弧長
+      horizon_max_distance: 10.0 # [m] 評価する最も遠い点の弧長。急カーブで未観測区間を評価しない
+      num_horizon_points: 10    # 評価点の数(min〜max を等間隔)。増やす=精密だが重い
+      switch_distance: 4.0      # [m] κ1 から κ2 に切り替わる弧長。長い=単一円弧に近く安定、短い=S字修正に強い
+      far_weight: 0.5           # 最遠点の重み(最近点は 1.0)。小さい=近傍重視で応答が速い、大きい=遠方も見て穏やか
+      min_valid_points: 3       # 白線が有効な評価点がこれ未満の候補は除外。白線が短いときは下げる
+      center_weight: 3.0        # 道路中心からのずれ(2乗)の重み。大きい=道路中央を強く狙う
+      boundary_weight: 10.0     # 白線に近づきすぎるペナルティの重み。大きい=白線を強く避ける
+      road_margin: 0.50         # [m] 白線からこの距離以内に入るとペナルティ。0.65mは急カーブ内側で過剰だったため0.50mに調整
+      smoothness_weight: 12.0   # 前回曲率との差(2乗)の重み。大きい=左右の振れを抑えるが、大きすぎると旋回不足
+      invalid_penalty: 3.0      # 白線情報がない評価点 1 点あたりの中心コスト [m^2]。小さい=白線が見えない先へ逃げやすい
+      max_total_yaw: 3.0        # [rad] 軌道の向きの変化がこれを超える候補は除外(折り返し防止)。90°=1.57
