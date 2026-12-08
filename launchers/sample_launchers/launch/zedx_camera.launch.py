@@ -43,17 +43,18 @@ def get_zed_node(context):
             ],
             remappings=[
                 ("~/left/image_rect_color",
-                 TOPIC_NAMES["sensing"]["zedx"]["left_image"]["undistorted"]),
+                 LaunchConfiguration("left_image_topic").perform(context)),
                 ("~/right/image_rect_color",
-                 TOPIC_NAMES["sensing"]["zedx"]["right_image"]["undistorted"]),
+                 LaunchConfiguration("right_image_topic").perform(context)),
                 ("~/imu/data",
-                 TOPIC_NAMES["sensing"]["zedx"]["imu"]),
+                 LaunchConfiguration("imu_topic").perform(context)),
             ],
         ),
     )
 
 
 def generate_launch_description():
+    _, TOPIC_NAMES = get_frame_ids_and_topic_names()
     launch_args = (
         DeclareLaunchArgument(
             "grab_resolution",
@@ -77,6 +78,18 @@ def generate_launch_description():
             "config_camera_path",
             default_value=osp.join(get_package_share_directory("sample_vehicle"), "config", "zedx", "zedx.yaml"),
             description="Path to the zedx YAML configuration file for the camera."),
+        DeclareLaunchArgument(
+            "left_image_topic",
+            default_value=TOPIC_NAMES["sensing"]["zedx"]["left_image"]["undistorted"],
+            description="Output topic for rectified left image."),
+        DeclareLaunchArgument(
+            "right_image_topic",
+            default_value=TOPIC_NAMES["sensing"]["zedx"]["right_image"]["undistorted"],
+            description="Output topic for rectified right image."),
+        DeclareLaunchArgument(
+            "imu_topic",
+            default_value=TOPIC_NAMES["sensing"]["zedx"]["imu"],
+            description="Output topic for ZED X IMU data."),
     )
     zed_node = OpaqueFunction(function=get_zed_node)
     return LaunchDescription([

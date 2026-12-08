@@ -35,6 +35,11 @@ def generate_launch_description():
             default_value="false",
             description="If true, run rviz2",
         ),
+        DeclareLaunchArgument(
+            "imu_topic",
+            default_value=TOPIC_NAMES["sensing"]["zedx"]["imu"],
+            description="IMU topic subscribed by gyro_odometry_publisher",
+        ),
     )
 
     ROS_PARAM_CONFIG = (
@@ -54,7 +59,7 @@ def generate_launch_description():
                         "vehicle_frame_id": FRAME_IDS["base_footprint"],
                     }],
         remappings=[
-            ("sub_imu", TOPIC_NAMES["sensing"]["zedx"]["imu"]),
+            ("sub_imu", LaunchConfiguration("imu_topic")),
             ("sub_can", TOPIC_NAMES["sensing"]["input_can_data"]),
             ("pub_odometry", TOPIC_NAMES["sensing"]["odometry"]["gyro"]),
         ],
