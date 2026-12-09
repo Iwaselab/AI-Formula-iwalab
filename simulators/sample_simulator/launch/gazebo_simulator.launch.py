@@ -25,6 +25,8 @@ from ament_index_python.packages import get_package_share_directory
 
 def generate_launch_description():
     VEHICLE_NAME = "ai_car1"
+    wheel_config = osp.join(
+        get_package_share_directory("sample_vehicle"), "config", "wheel.yaml")
     launch_args = (
         DeclareLaunchArgument(
             "world_name",
@@ -113,15 +115,15 @@ def generate_launch_description():
         executable='rear_caster_lag',
         name='rear_caster_lag',
         output='screen',
-        parameters=[{
-            'use_sim_time': LaunchConfiguration('use_sim_time'),
-            'time_constant': LaunchConfiguration('caster_time_constant'),
-            'hold_speed_threshold': LaunchConfiguration('caster_hold_speed_threshold'),
-            'wheelbase': 0.761,
-            'trail': 0.019,
-            'steering_limit': 0.261799,
-            'update_rate': 30.0,
-        }],
+        parameters=[
+            wheel_config,
+            {
+                'use_sim_time': LaunchConfiguration('use_sim_time'),
+                'time_constant': LaunchConfiguration('caster_time_constant'),
+                'hold_speed_threshold': LaunchConfiguration('caster_hold_speed_threshold'),
+                'update_rate': 30.0,
+            },
+        ],
     )
 
     return LaunchDescription([

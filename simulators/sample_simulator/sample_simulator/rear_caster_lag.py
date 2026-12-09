@@ -15,10 +15,10 @@
 """ROS2 node that applies a first-order lag to the simulated rear caster."""
 
 import math
+from typing import Optional
 
 import rclpy
 from builtin_interfaces.msg import Duration
-from geometry_msgs.msg import Twist
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float32
@@ -28,6 +28,8 @@ from sample_simulator.rear_caster_model import (
     caster_target_angle_or_hold,
     first_order_steps,
     simulated_joint_angle_to_hardware_yaw,
+    should_publish_caster_trajectory,
+    wheel_speeds_to_curvature,
 )
 
 
@@ -37,45 +39,55 @@ class RearCasterLag(Node):
     def __init__(self) -> None:
         super().__init__('rear_caster_lag')
 
-        self.declare_parameter('input_topic', '/aiformula_control/extremum_seeking_mpc/cmd_vel')
         self.declare_parameter('output_topic', '/ai_car1/caster/set_joint_trajectory')
         self.declare_parameter('joint_state_topic', '/joint_states')
         self.declare_parameter(
             'yaw_topic', '/aiformula_sensing/rear_potentiometer/yaw')
-        self.declare_parameter('wheelbase', 0.761)
-        self.declare_parameter('trail', 0.019)
-        self.declare_parameter('steering_limit', math.radians(15.0))
+        self.declare_parameter('wheel.diameter', 0.254)
+        self.declare_parameter('wheel.tread', 0.60)
+        self.declare_parameter('wheel.gear_ratio', 1.0)
+        self.declare_parameter('caster.diameter', 0.250)
+        self.declare_parameter('caster.wheelbase', 0.761)
+        self.declare_parameter('caster.trail', 0.019)
+        self.declare_parameter('caster.range_of_motion', 15.0)
+        self.declare_parameter('vehicle.max_width', 0.6822)
         self.declare_parameter('time_constant', 0.5)
-        self.declare_parameter('command_timeout', 0.5)
         self.declare_parameter('hold_speed_threshold', 0.05)
         self.declare_parameter('publish_angle_threshold', 0.001)
         self.declare_parameter('update_rate', 30.0)
 
-        self._wheelbase = self.get_parameter('wheelbase').value
-        self._trail = self.get_parameter('trail').value
-        self._steering_limit = self.get_parameter('steering_limit').value
+        self._wheel_radius = self.get_parameter('wheel.diameter').value / 2.0
+        self._wheel_track = self.get_parameter('wheel.tread').value
+        self._wheelbase = self.get_parameter('caster.wheelbase').value
+        self._trail = self.get_parameter('caster.trail').value
+        self._steering_limit = math.radians(
+            self.get_parameter('caster.range_of_motion').value)
         self._time_constant = self.get_parameter('time_constant').value
-        self._command_timeout = self.get_parameter('command_timeout').value
         self._hold_speed_threshold = self.get_parameter('hold_speed_threshold').value
         self._publish_angle_threshold = self.get_parameter('publish_angle_threshold').value
         update_rate = self.get_parameter('update_rate').value
-        if self._wheelbase <= 0.0 or self._trail < 0.0:
-            raise ValueError('wheelbase must be positive and trail cannot be negative')
+        if (
+            self._wheel_radius <= 0.0
+            or self._wheel_track <= 0.0
+            or self._wheelbase <= 0.0
+            or self._trail < 0.0
+        ):
+            raise ValueError(
+                'wheel diameter and tread must be positive; wheelbase must be positive '
+                'and trail cannot be negative')
         if not 0.0 < self._steering_limit <= math.pi / 2.0:
             raise ValueError('steering_limit must be in the range (0, pi/2]')
         if (
             self._time_constant <= 0.0
-            or self._command_timeout <= 0.0
             or self._hold_speed_threshold < 0.0
             or not 0.0 <= self._publish_angle_threshold < math.radians(2.0)
             or update_rate <= 0.0
         ):
             raise ValueError(
-                'time_constant and update rate must be positive; hold speed threshold must be '
+                'time constant and update rate must be positive; hold speed threshold must be '
                 'non-negative and publish threshold must be in [0, 2 deg)')
 
-        # Leave margin for joint-state delay and contact motion between updates.
-        max_step_angle = math.radians(1.7) - self._publish_angle_threshold
+        max_step_angle = math.radians(1.7)
         max_step_fraction = max_step_angle / (2.0 * self._steering_limit)
         self._max_step_dt = (
             -self._time_constant * math.log1p(-max_step_fraction)
@@ -83,9 +95,11 @@ class RearCasterLag(Node):
             else math.inf
         )
         self._update_rate = update_rate
-        self._command = Twist()
-        self._last_command_time = None
-        self._measured_angle = None
+        self._measured_angle: Optional[float] = None
+        self._lag_angle: Optional[float] = None
+        self._last_published_angle: Optional[float] = None
+        self._left_wheel_angular_velocity: Optional[float] = None
+        self._right_wheel_angular_velocity: Optional[float] = None
         self._joint_state_sequence = 0
         self._last_processed_joint_state_sequence = 0
         self._joint_state_warned = False
@@ -94,30 +108,32 @@ class RearCasterLag(Node):
             JointTrajectory, self.get_parameter('output_topic').value, 10)
         self._yaw_publisher = self.create_publisher(
             Float32, self.get_parameter('yaw_topic').value, 10)
-        self._subscription = self.create_subscription(
-            Twist, self.get_parameter('input_topic').value, self._on_command, 10)
         self._joint_state_subscription = self.create_subscription(
             JointState, self.get_parameter('joint_state_topic').value,
             self._on_joint_state, 10)
-        self._timer = self.create_timer(1.0 / update_rate, self._update)
+        self._timer = self.create_timer(1.0 / self._update_rate, self._update)
 
         self.get_logger().info(
             f'Rear caster lag active (time_constant={self._time_constant:.3f}s)')
 
-    def _on_command(self, message: Twist) -> None:
-        self._command = message
-        self._last_command_time = self.get_clock().now()
-
     def _on_joint_state(self, message: JointState) -> None:
         try:
-            index = message.name.index('caster_swivel_joint')
-            self._measured_angle = message.position[index]
+            caster_index = message.name.index('caster_swivel_joint')
+            left_wheel_index = message.name.index('wheel_left_joint')
+            right_wheel_index = message.name.index('wheel_right_joint')
+            self._measured_angle = message.position[caster_index]
+            self._left_wheel_angular_velocity = message.velocity[left_wheel_index]
+            self._right_wheel_angular_velocity = message.velocity[right_wheel_index]
+            if self._lag_angle is None:
+                self._lag_angle = self._measured_angle
+                self._last_published_angle = self._measured_angle
             self._joint_state_sequence += 1
             self._joint_state_warned = False
         except (ValueError, IndexError):
             if not self._joint_state_warned:
                 self.get_logger().warning(
-                    'Joint state does not contain caster_swivel_joint position')
+                    'Joint state must contain caster_swivel_joint position and '
+                    'wheel_left_joint/wheel_right_joint velocities')
                 self._joint_state_warned = True
             return
 
@@ -131,6 +147,10 @@ class RearCasterLag(Node):
         if (
             dt <= 0.0
             or self._measured_angle is None
+            or self._lag_angle is None
+            or self._last_published_angle is None
+            or self._left_wheel_angular_velocity is None
+            or self._right_wheel_angular_velocity is None
             or self._joint_state_sequence == self._last_processed_joint_state_sequence
         ):
             return
@@ -138,48 +158,64 @@ class RearCasterLag(Node):
         self._last_update_time = now
         self._last_processed_joint_state_sequence = self._joint_state_sequence
         current_angle = self._measured_angle
-        command_is_fresh = (
-            self._last_command_time is not None
-            and (now - self._last_command_time).nanoseconds / 1e9 <= self._command_timeout
+        curvature = wheel_speeds_to_curvature(
+            self._left_wheel_angular_velocity,
+            self._right_wheel_angular_velocity,
+            self._wheel_radius,
+            self._wheel_track,
+            self._hold_speed_threshold,
         )
+        if curvature is None:
+            self._lag_angle = current_angle
+            self._last_published_angle = current_angle
+            return
+
         target = caster_target_angle_or_hold(
-            current_angle,
-            command_is_fresh,
-            self._command.linear.x,
-            self._command.linear.y,
-            self._command.angular.z,
+            self._lag_angle,
+            curvature,
             self._wheelbase,
             self._trail,
             self._steering_limit,
-            self._hold_speed_threshold,
         )
 
-        available_steps = max(1, int(dt * self._update_rate))
-        integrated_dt = min(dt, available_steps * self._max_step_dt)
         angle_samples = first_order_steps(
-            current_angle, target, integrated_dt, self._time_constant, self._max_step_dt)
+            self._lag_angle, target, dt, self._time_constant, self._max_step_dt)
+        if not angle_samples:
+            return
+
+        self._lag_angle = angle_samples[-1]
+        should_publish = (
+            should_publish_caster_trajectory(
+                self._last_published_angle,
+                self._lag_angle,
+                self._publish_angle_threshold,
+            )
+            or should_publish_caster_trajectory(
+                current_angle,
+                self._lag_angle,
+                self._publish_angle_threshold,
+            )
+        )
+        if not should_publish:
+            return
+
         trajectory = JointTrajectory()
         trajectory.header.stamp = now.to_msg()
         trajectory.header.frame_id = 'world'
         trajectory.joint_names = ['caster_swivel_joint']
-        last_published_angle = current_angle
-        step_dt = integrated_dt / len(angle_samples) if angle_samples else 0.0
-        for angle in angle_samples:
-            if (
-                last_published_angle is None
-                or abs(angle - last_published_angle) > self._publish_angle_threshold
-            ):
-                point = JointTrajectoryPoint()
-                point.positions = [angle]
-                point.time_from_start = Duration(
-                    sec=int(step_dt),
-                    nanosec=int((step_dt % 1.0) * 1e9),
-                )
-                trajectory.points.append(point)
-                last_published_angle = angle
+        step_dt = dt / len(angle_samples)
+        for index, angle in enumerate(angle_samples, start=1):
+            point = JointTrajectoryPoint()
+            point.positions = [angle]
+            total_nanoseconds = round(index * step_dt * 1e9)
+            point.time_from_start = Duration(
+                sec=int(total_nanoseconds // 1_000_000_000),
+                nanosec=int(total_nanoseconds % 1_000_000_000),
+            )
+            trajectory.points.append(point)
 
-        if trajectory.points:
-            self._publisher.publish(trajectory)
+        self._publisher.publish(trajectory)
+        self._last_published_angle = self._lag_angle
 
 
 def main(args=None) -> None:

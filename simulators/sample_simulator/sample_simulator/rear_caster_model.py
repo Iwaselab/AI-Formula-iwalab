@@ -15,74 +15,72 @@
 """Kinematic target and first-order response model for the rear caster."""
 
 import math
-from typing import List, Tuple
+from typing import List, Optional
 
 
-def _caster_contact_velocity(
-    linear_x: float,
-    linear_y: float,
-    angular_z: float,
-    wheelbase: float,
-    trail: float,
-) -> Tuple[float, float]:
-    caster_x = -(wheelbase + trail)
-    return linear_x, linear_y + angular_z * caster_x
+def wheel_speeds_to_curvature(
+    left_angular_velocity: float,
+    right_angular_velocity: float,
+    wheel_radius: float,
+    wheel_track: float,
+    hold_speed_threshold: float,
+) -> Optional[float]:
+    """Estimate signed path curvature from differential-drive wheel speeds."""
+    if wheel_radius <= 0.0 or wheel_track <= 0.0:
+        raise ValueError('wheel radius and track must be positive')
+    if hold_speed_threshold < 0.0:
+        raise ValueError('hold_speed_threshold cannot be negative')
+
+    left_velocity = left_angular_velocity * wheel_radius
+    right_velocity = right_angular_velocity * wheel_radius
+    linear_velocity = 0.5 * (right_velocity + left_velocity)
+    if abs(linear_velocity) <= hold_speed_threshold:
+        return None
+
+    angular_velocity = (right_velocity - left_velocity) / wheel_track
+    return angular_velocity / linear_velocity
 
 
 def caster_target_angle(
-    linear_x: float,
-    linear_y: float,
-    angular_z: float,
+    curvature: float,
     wheelbase: float,
     trail: float,
     steering_limit: float,
 ) -> float:
-    """Return the caster wheel's target yaw relative to the chassis."""
-    contact_velocity_x, contact_velocity_y = _caster_contact_velocity(
-        linear_x, linear_y, angular_z, wheelbase, trail)
-    angle = math.atan2(contact_velocity_y, contact_velocity_x)
+    """Return the image-geometry caster angle in Gazebo's joint convention."""
+    if wheelbase <= 0.0 or trail < 0.0:
+        raise ValueError('wheelbase must be positive and trail cannot be negative')
+    if not 0.0 < steering_limit <= math.pi / 2.0:
+        raise ValueError('steering_limit must be in the range (0, pi/2]')
 
-    # A wheel can roll in either direction, so orientations differing by pi
-    # describe the same wheel plane.
-    angle = 0.5 * math.atan2(math.sin(2.0 * angle), math.cos(2.0 * angle))
+    wheelbase_curvature = wheelbase * curvature
+    trail_term = (trail * curvature) / math.hypot(1.0, wheelbase_curvature)
+    angle = -(math.atan(wheelbase_curvature) + math.asin(trail_term))
     return max(-steering_limit, min(steering_limit, angle))
-
-
-def should_hold_caster_angle(
-    linear_x: float,
-    linear_y: float,
-    angular_z: float,
-    wheelbase: float,
-    trail: float,
-    hold_speed_threshold: float,
-) -> bool:
-    """Return whether the caster should retain its angle at low contact speed."""
-    if hold_speed_threshold < 0.0:
-        raise ValueError('hold_speed_threshold cannot be negative')
-
-    contact_velocity_x, contact_velocity_y = _caster_contact_velocity(
-        linear_x, linear_y, angular_z, wheelbase, trail)
-    return math.hypot(contact_velocity_x, contact_velocity_y) < hold_speed_threshold
 
 
 def caster_target_angle_or_hold(
     current_angle: float,
-    command_is_fresh: bool,
-    linear_x: float,
-    linear_y: float,
-    angular_z: float,
+    curvature: Optional[float],
     wheelbase: float,
     trail: float,
     steering_limit: float,
-    hold_speed_threshold: float,
 ) -> float:
-    """Return the current angle for stale/slow commands, else the kinematic target."""
-    if not command_is_fresh or should_hold_caster_angle(
-        linear_x, linear_y, angular_z, wheelbase, trail, hold_speed_threshold
-    ):
+    """Hold the caster angle when wheel speed is too low to estimate curvature."""
+    if curvature is None:
         return current_angle
-    return caster_target_angle(
-        linear_x, linear_y, angular_z, wheelbase, trail, steering_limit)
+    return caster_target_angle(curvature, wheelbase, trail, steering_limit)
+
+
+def should_publish_caster_trajectory(
+    current_angle: float,
+    target_angle: float,
+    publish_angle_threshold: float,
+) -> bool:
+    """Compare the remaining angle error, not a single small lag increment."""
+    if publish_angle_threshold < 0.0:
+        raise ValueError('publish_angle_threshold cannot be negative')
+    return abs(target_angle - current_angle) > publish_angle_threshold
 
 
 def simulated_joint_angle_to_hardware_yaw(joint_angle: float) -> float:

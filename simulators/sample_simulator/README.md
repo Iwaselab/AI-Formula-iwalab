@@ -17,22 +17,28 @@ To start simulator:
   ros2 launch sample_simulator gazebo_simulator.launch.py
   ```
 
-The rear caster swivel follows the contact-point direction estimated from
-`cmd_vel` through a temporary first-order lag. Its initial time constant is
-0.5 s and can be overridden while launching, for example:
+The rear caster swivel angle is calculated from the left/right front wheel
+joint velocities in `/joint_states`. These encoder-equivalent speeds are
+converted to vehicle speed and curvature, then used with the caster geometry
+in `sample_vehicle/config/wheel.yaml`. A temporary first-order lag is applied
+to the calculated angle. Its initial time constant is 0.5 s and can be
+overridden while launching, for example:
 
   ```bash
   ros2 launch sample_simulator gazebo_simulator.launch.py caster_time_constant:=0.8
   ```
 
-This is a kinematic approximation driven by commanded velocity, not a measured
-Gazebo body velocity or a tire/contact dynamics model. The time constant is an
-initial assumption for later identification, not a measured hardware
-parameter. The current swivel angle is read from `/joint_states` so each
-trajectory starts from the simulated joint position. Below the default
-contact-speed threshold of 0.05 m/s, or after `cmd_vel` times out, the caster
-holds that angle instead of returning to zero. The threshold can be overridden
-with `caster_hold_speed_threshold:=...`.
+This is a kinematic approximation based on wheel rotation and differential
+drive geometry; it does not account for tire slip or rear caster contact
+dynamics. The time constant is an initial assumption for later identification,
+not a measured hardware parameter. The current swivel angle is read from
+`/joint_states` to initialize and monitor the lag state. Below the default
+forward-speed threshold of 0.05 m/s, the curvature is undefined or unreliable,
+so the lag state is synchronized to the current joint angle and held. The
+threshold can be overridden with
+`caster_hold_speed_threshold:=...`. The angle publication threshold applies
+to the remaining target error, allowing small lag increments to continue until
+the joint is close to its target.
 The hardware yaw topic uses clockwise-positive angles, so the Gazebo joint angle
 is sign-inverted when published on that topic.
 
