@@ -599,7 +599,7 @@ class MotorController(Node):
         # 秒→分変換係数
 
         rpm = (
-            wheel_angular_velocities*25
+            wheel_angular_velocities*600
            
         )
         #* (minute_to_second / (2. * np.pi))
