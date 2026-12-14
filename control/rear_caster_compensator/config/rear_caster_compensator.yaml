@@ -11,8 +11,10 @@
     # Shadow-only by default: publish the original MPC Twist unchanged.
     apply_correction: false
     minimum_speed_for_curvature: 0.1
+    minimum_command_speed_for_correction: 0.1
     rear_yaw_filter_time_constant: 0.10
     sensor_timeout: 0.25
+    command_gap_reset_timeout: 0.3
     angle_error_gain_at_reference_speed: 0.2
     gain_reference_speed: 1.5
     max_yaw_rate_correction: 0.05

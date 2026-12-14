@@ -38,6 +38,11 @@ absolute measured speed: `angle_error_gain_at_reference_speed` is 0.2 at
 The correction cap, slew rate, speed threshold, and sensor timeout are also
 ROS parameters.
 
+Correction is forced to zero immediately when the MPC commanded linear speed
+is below `minimum_command_speed_for_correction`. If consecutive MPC commands
+are separated by at least `command_gap_reset_timeout`, the stored correction
+is reset and the slew limit restarts from zero on the next command.
+
 The encoder reader uses CAN ID `0x711`, with right RPM in bytes 0-3 and left RPM
 in bytes 4-7, matching the existing wheel odometry decoder. Wheel-RPM curvature
 assumes the drive wheels are not slipping.

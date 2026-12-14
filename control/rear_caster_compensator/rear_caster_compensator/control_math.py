@@ -97,6 +97,38 @@ def speed_scaled_gain(
     return gain_at_reference_speed * abs(speed) / reference_speed
 
 
+def command_speed_allows_correction(
+    linear_velocity: float,
+    minimum_speed: float,
+) -> bool:
+    """Reject correction for stop commands and non-finite speeds."""
+    if minimum_speed <= 0.0:
+        raise ValueError('minimum command speed must be positive')
+    return (
+        math.isfinite(linear_velocity)
+        and abs(linear_velocity) >= minimum_speed
+    )
+
+
+def update_applied_correction(
+    current: float,
+    target: float,
+    maximum_rate: float,
+    dt: float,
+    command_gap_reset_timeout: float,
+    command_speed_valid: bool,
+) -> float:
+    """Apply correction limits, resetting at stops and after command gaps."""
+    if command_gap_reset_timeout <= 0.0:
+        raise ValueError('command gap reset timeout must be positive')
+    if not command_speed_valid:
+        return 0.0
+    if not math.isfinite(dt) or dt >= command_gap_reset_timeout:
+        current = 0.0
+        dt = 0.0
+    return rate_limit(current, target, maximum_rate, max(0.0, dt))
+
+
 def rate_limit(
     current: float, target: float, maximum_rate: float, dt: float
 ) -> float:

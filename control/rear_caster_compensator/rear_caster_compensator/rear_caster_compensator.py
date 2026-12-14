@@ -27,9 +27,10 @@ from vehicle_kinematics.rear_caster import caster_target_angle
 
 from .control_math import (
     caster_yaw_rate_correction,
+    command_speed_allows_correction,
     decode_wheel_rpm,
-    rate_limit,
     speed_scaled_gain,
+    update_applied_correction,
     wheel_rpm_to_motion,
 )
 
@@ -86,8 +87,10 @@ class RearCasterCompensator(Node):
         self.declare_parameter('caster.trail', 0.019)
         self.declare_parameter('caster.range_of_motion', 15.0)
         self.declare_parameter('minimum_speed_for_curvature', 0.1)
+        self.declare_parameter('minimum_command_speed_for_correction', 0.1)
         self.declare_parameter('rear_yaw_filter_time_constant', 0.10)
         self.declare_parameter('sensor_timeout', 0.25)
+        self.declare_parameter('command_gap_reset_timeout', 0.3)
         self.declare_parameter('angle_error_gain_at_reference_speed', 0.2)
         self.declare_parameter('gain_reference_speed', 1.5)
         self.declare_parameter('max_yaw_rate_correction', 0.05)
@@ -110,11 +113,19 @@ class RearCasterCompensator(Node):
         self._minimum_speed_for_curvature = float(
             self.get_parameter('minimum_speed_for_curvature').value
         )
+        self._minimum_command_speed_for_correction = float(
+            self.get_parameter(
+                'minimum_command_speed_for_correction'
+            ).value
+        )
         self._rear_yaw_filter_time_constant = float(
             self.get_parameter('rear_yaw_filter_time_constant').value
         )
         self._sensor_timeout = float(
             self.get_parameter('sensor_timeout').value
+        )
+        self._command_gap_reset_timeout = float(
+            self.get_parameter('command_gap_reset_timeout').value
         )
         self._angle_error_gain_at_reference_speed = float(
             self.get_parameter('angle_error_gain_at_reference_speed').value
@@ -142,8 +153,10 @@ class RearCasterCompensator(Node):
             raise ValueError('invalid wheel or caster geometry parameter')
         if (
             self._minimum_speed_for_curvature < 0.0
+            or self._minimum_command_speed_for_correction <= 0.0
             or self._rear_yaw_filter_time_constant < 0.0
             or self._sensor_timeout <= 0.0
+            or self._command_gap_reset_timeout <= 0.0
             or self._angle_error_gain_at_reference_speed < 0.0
             or self._gain_reference_speed <= 0.0
             or self._max_yaw_rate_correction < 0.0
@@ -202,6 +215,10 @@ class RearCasterCompensator(Node):
 
         linear_velocity = float(message.linear.x)
         yaw_rate = float(message.angular.z)
+        command_speed_valid = command_speed_allows_correction(
+            linear_velocity,
+            self._minimum_command_speed_for_correction,
+        )
         target_angle = math.nan
         angle_error = math.nan
         measured_speed = math.nan
@@ -258,6 +275,7 @@ class RearCasterCompensator(Node):
             if (
                 sensor_ready
                 and motion_valid
+                and command_speed_valid
                 and math.isfinite(angle_error)
             )
             else 0.0
@@ -268,14 +286,17 @@ class RearCasterCompensator(Node):
                 self._apply_correction
                 and sensor_ready
                 and motion_valid
+                and command_speed_valid
             )
             else 0.0
         )
-        applied_correction = rate_limit(
+        applied_correction = update_applied_correction(
             self._last_applied_correction,
             correction_target,
             self._max_correction_slew_rate,
-            max(0.0, dt),
+            dt,
+            self._command_gap_reset_timeout,
+            command_speed_valid,
         )
         self._last_applied_correction = applied_correction
 

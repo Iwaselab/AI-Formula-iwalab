@@ -19,10 +19,12 @@ import pytest
 from vehicle_kinematics.rear_caster import caster_target_angle
 from rear_caster_compensator.control_math import (
     caster_yaw_rate_correction,
+    command_speed_allows_correction,
     decode_wheel_rpm,
     limit_value,
     rate_limit,
     speed_scaled_gain,
+    update_applied_correction,
     wheel_rpm_to_motion,
 )
 
@@ -88,3 +90,24 @@ def test_caster_angle_lag_increases_turn_rate_toward_target():
 def test_angle_error_gain_scales_with_absolute_measured_speed():
     assert speed_scaled_gain(0.2, 0.75, 1.5) == pytest.approx(0.1)
     assert speed_scaled_gain(0.2, -0.75, 1.5) == pytest.approx(0.1)
+
+
+def test_stop_command_clears_applied_correction_immediately():
+    command_speed_valid = command_speed_allows_correction(0.05, 0.1)
+
+    assert not command_speed_valid
+    assert update_applied_correction(
+        0.04, 0.05, 0.1, 0.01, 0.3, command_speed_valid
+    ) == 0.0
+
+
+def test_command_gap_resets_correction_and_restarts_slew_limit_from_zero():
+    assert update_applied_correction(
+        0.04, 0.05, 0.1, 0.5, 0.3, True
+    ) == 0.0
+    assert update_applied_correction(
+        0.04, 0.05, 0.1, 0.3, 0.3, True
+    ) == 0.0
+    assert update_applied_correction(
+        0.04, 0.05, 0.1, 0.2, 0.3, True
+    ) == pytest.approx(0.05)
