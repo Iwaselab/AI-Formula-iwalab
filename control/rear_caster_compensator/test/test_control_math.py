@@ -16,23 +16,27 @@ import math
 
 import pytest
 
+from vehicle_kinematics.rear_caster import caster_target_angle
 from rear_caster_compensator.control_math import (
+    caster_yaw_rate_correction,
     decode_wheel_rpm,
     limit_value,
     rate_limit,
-    twist_to_wheel_rpm,
-    wheels_follow_reference,
+    speed_scaled_gain,
+    wheel_rpm_to_motion,
 )
 
 
-def test_twist_to_wheel_rpm_matches_motor_controller_kinematics():
-    left_rpm, right_rpm = twist_to_wheel_rpm(1.5, 0.4, 0.254, 0.60, 1.0)
+def test_measured_wheel_rpm_recovers_linear_and_angular_velocity():
+    left_rpm = (1.38 / 0.127) * 60.0 / (2.0 * math.pi)
+    right_rpm = (1.62 / 0.127) * 60.0 / (2.0 * math.pi)
 
-    assert left_rpm < right_rpm
-    assert left_rpm == pytest.approx(
-        (1.5 / 0.127 - (0.60 / 0.254) * 0.4)
-        * 60.0 / (2.0 * math.pi)
+    linear_velocity, yaw_rate = wheel_rpm_to_motion(
+        left_rpm, right_rpm, 0.254, 0.60, 1.0
     )
+
+    assert linear_velocity == pytest.approx(1.5)
+    assert yaw_rate == pytest.approx(0.4)
 
 
 def test_decoder_reads_signed_little_endian_left_and_right_rpm():
@@ -48,19 +52,39 @@ def test_decoder_rejects_short_can_payload():
         decode_wheel_rpm([0] * 7)
 
 
-def test_wheel_tracking_gate_applies_combined_tolerances():
-    assert wheels_follow_reference(
-        100.0, 120.0, 145.0, 100.0, 20.0, 0.25)
-    assert not wheels_follow_reference(
-        100.0, 120.0, 151.0, 120.0, 20.0, 0.25)
-
-
 def test_correction_clamp_and_slew_limit():
     assert limit_value(0.2, 0.05) == pytest.approx(0.05)
     assert rate_limit(0.0, 0.05, 0.1, 0.2) == pytest.approx(0.02)
 
 
-def test_opposite_sign_wheel_references_follow_motor_controller_stop_rule():
-    assert twist_to_wheel_rpm(
-        0.0, 1.0, 0.254, 0.60, 1.0
-    ) == (0.0, 0.0)
+def test_caster_angle_lag_increases_turn_rate_toward_target():
+    left_rpm = (1.38 / 0.127) * 60.0 / (2.0 * math.pi)
+    right_rpm = (1.62 / 0.127) * 60.0 / (2.0 * math.pi)
+    measured_speed, measured_yaw_rate = wheel_rpm_to_motion(
+        left_rpm,
+        right_rpm,
+        0.254,
+        0.60,
+        1.0,
+    )
+    target_angle = caster_target_angle(
+        measured_yaw_rate / measured_speed,
+        0.761,
+        0.019,
+        math.radians(15.0),
+    )
+    gain = speed_scaled_gain(0.2, measured_speed, 1.5)
+    correction = caster_yaw_rate_correction(target_angle, gain, 0.05)
+
+    assert target_angle == pytest.approx(-0.205, abs=1e-3)
+    assert gain == pytest.approx(0.2)
+    assert correction == pytest.approx(0.041, abs=1e-3)
+    assert 0.4 + correction > 0.4
+    assert caster_yaw_rate_correction(0.205, 0.2, 0.05) == pytest.approx(
+        -0.041, abs=1e-3
+    )
+
+
+def test_angle_error_gain_scales_with_absolute_measured_speed():
+    assert speed_scaled_gain(0.2, 0.75, 1.5) == pytest.approx(0.1)
+    assert speed_scaled_gain(0.2, -0.75, 1.5) == pytest.approx(0.1)

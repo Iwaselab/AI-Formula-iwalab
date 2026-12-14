@@ -69,7 +69,8 @@ def generate_launch_description():
             speed_topics["handle_controller"]["normal"]
         ),
         "topics.gamepad.topic": speed_topics["gamepad"],
-        "topics.mpc.topic": speed_topics["mpc_compensated"],
+        "topics.mpc.topic": speed_topics["mpc"],
+        "topics.mpc_compensated.topic": speed_topics["mpc_compensated"],
         "topics.handle_controller_coasting.topic": (
             speed_topics["handle_controller"]["coasting"]
         ),

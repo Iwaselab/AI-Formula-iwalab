@@ -17,6 +17,9 @@
       mpc:
         timeout : 0.3  # [sec]
         priority: 50
+      mpc_compensated:
+        timeout : 0.3  # [sec]
+        priority: 51
       handle_controller_coasting:
         timeout : 0.3  # [sec]
         priority: 1

@@ -26,11 +26,11 @@ from std_msgs.msg import Float32, Float32MultiArray
 from vehicle_kinematics.rear_caster import caster_target_angle
 
 from .control_math import (
+    caster_yaw_rate_correction,
     decode_wheel_rpm,
-    limit_value,
     rate_limit,
-    twist_to_wheel_rpm,
-    wheels_follow_reference,
+    speed_scaled_gain,
+    wheel_rpm_to_motion,
 )
 
 
@@ -85,12 +85,11 @@ class RearCasterCompensator(Node):
         self.declare_parameter('caster.wheelbase', 0.761)
         self.declare_parameter('caster.trail', 0.019)
         self.declare_parameter('caster.range_of_motion', 15.0)
-        self.declare_parameter('minimum_forward_speed', 0.1)
+        self.declare_parameter('minimum_speed_for_curvature', 0.1)
         self.declare_parameter('rear_yaw_filter_time_constant', 0.10)
         self.declare_parameter('sensor_timeout', 0.25)
-        self.declare_parameter('wheel_rpm_absolute_tolerance', 30.0)
-        self.declare_parameter('wheel_rpm_relative_tolerance', 0.25)
-        self.declare_parameter('angle_error_gain', 0.2)
+        self.declare_parameter('angle_error_gain_at_reference_speed', 0.2)
+        self.declare_parameter('gain_reference_speed', 1.5)
         self.declare_parameter('max_yaw_rate_correction', 0.05)
         self.declare_parameter('max_correction_slew_rate', 0.10)
 
@@ -108,8 +107,8 @@ class RearCasterCompensator(Node):
         self._steering_limit = math.radians(
             float(self.get_parameter('caster.range_of_motion').value)
         )
-        self._minimum_forward_speed = float(
-            self.get_parameter('minimum_forward_speed').value
+        self._minimum_speed_for_curvature = float(
+            self.get_parameter('minimum_speed_for_curvature').value
         )
         self._rear_yaw_filter_time_constant = float(
             self.get_parameter('rear_yaw_filter_time_constant').value
@@ -117,14 +116,11 @@ class RearCasterCompensator(Node):
         self._sensor_timeout = float(
             self.get_parameter('sensor_timeout').value
         )
-        self._rpm_absolute_tolerance = float(
-            self.get_parameter('wheel_rpm_absolute_tolerance').value
+        self._angle_error_gain_at_reference_speed = float(
+            self.get_parameter('angle_error_gain_at_reference_speed').value
         )
-        self._rpm_relative_tolerance = float(
-            self.get_parameter('wheel_rpm_relative_tolerance').value
-        )
-        self._angle_error_gain = float(
-            self.get_parameter('angle_error_gain').value
+        self._gain_reference_speed = float(
+            self.get_parameter('gain_reference_speed').value
         )
         self._max_yaw_rate_correction = float(
             self.get_parameter('max_yaw_rate_correction').value
@@ -145,12 +141,11 @@ class RearCasterCompensator(Node):
         ):
             raise ValueError('invalid wheel or caster geometry parameter')
         if (
-            self._minimum_forward_speed < 0.0
+            self._minimum_speed_for_curvature < 0.0
             or self._rear_yaw_filter_time_constant < 0.0
             or self._sensor_timeout <= 0.0
-            or self._rpm_absolute_tolerance < 0.0
-            or self._rpm_relative_tolerance < 0.0
-            or self._angle_error_gain < 0.0
+            or self._angle_error_gain_at_reference_speed < 0.0
+            or self._gain_reference_speed <= 0.0
             or self._max_yaw_rate_correction < 0.0
             or self._max_correction_slew_rate < 0.0
         ):
@@ -209,55 +204,60 @@ class RearCasterCompensator(Node):
         yaw_rate = float(message.angular.z)
         target_angle = math.nan
         angle_error = math.nan
-        left_reference_rpm, right_reference_rpm = twist_to_wheel_rpm(
-            linear_velocity,
-            yaw_rate,
-            self._wheel_diameter,
-            self._wheel_track,
-            self._gear_ratio,
-        )
+        measured_speed = math.nan
+        measured_curvature = math.nan
         rear_yaw_ready = self._is_fresh(self._rear_yaw_time)
         wheel_rpm_ready = self._is_fresh(self._wheel_rpm_time)
-        wheel_tracking_ok = False
-
-        if (
-            rear_yaw_ready
-            and abs(linear_velocity) >= self._minimum_forward_speed
-            and math.isfinite(yaw_rate)
-        ):
-            curvature = yaw_rate / linear_velocity
-            # The physical potentiometer sign is opposite to image angle b.
-            target_angle = caster_target_angle(
-                curvature,
-                self._wheelbase,
-                self._trail,
-                self._steering_limit,
-            )
-            angle_error = target_angle - self._rear_yaw
+        motion_valid = False
 
         if (
             wheel_rpm_ready
             and self._left_rpm is not None
             and self._right_rpm is not None
         ):
-            wheel_tracking_ok = wheels_follow_reference(
-                left_reference_rpm,
-                right_reference_rpm,
+            measured_speed, measured_yaw_rate = wheel_rpm_to_motion(
                 self._left_rpm,
                 self._right_rpm,
-                self._rpm_absolute_tolerance,
-                self._rpm_relative_tolerance,
+                self._wheel_diameter,
+                self._wheel_track,
+                self._gear_ratio,
             )
+            if (
+                abs(measured_speed) >= self._minimum_speed_for_curvature
+                and math.isfinite(measured_yaw_rate)
+            ):
+                measured_curvature = measured_yaw_rate / measured_speed
+                motion_valid = math.isfinite(measured_curvature)
+
+        if rear_yaw_ready and motion_valid:
+            # The physical potentiometer sign is opposite to image angle b.
+            target_angle = caster_target_angle(
+                measured_curvature,
+                self._wheelbase,
+                self._trail,
+                self._steering_limit,
+            )
+            angle_error = target_angle - self._rear_yaw
 
         sensor_ready = rear_yaw_ready and wheel_rpm_ready
+        current_gain = (
+            speed_scaled_gain(
+                self._angle_error_gain_at_reference_speed,
+                measured_speed,
+                self._gain_reference_speed,
+            )
+            if motion_valid
+            else 0.0
+        )
         proposed_correction = (
-            limit_value(
-                self._angle_error_gain * angle_error,
+            caster_yaw_rate_correction(
+                angle_error,
+                current_gain,
                 self._max_yaw_rate_correction,
             )
             if (
                 sensor_ready
-                and wheel_tracking_ok
+                and motion_valid
                 and math.isfinite(angle_error)
             )
             else 0.0
@@ -267,7 +267,7 @@ class RearCasterCompensator(Node):
             if (
                 self._apply_correction
                 and sensor_ready
-                and wheel_tracking_ok
+                and motion_valid
             )
             else 0.0
         )
@@ -294,16 +294,18 @@ class RearCasterCompensator(Node):
             angle_error,
             proposed_correction,
             applied_correction,
-            left_reference_rpm,
-            right_reference_rpm,
-            wheel_tracking_ok,
+            measured_speed,
+            measured_curvature,
+            motion_valid,
             sensor_ready,
         )
         self._log_status(
             target_angle,
             angle_error,
             proposed_correction,
-            wheel_tracking_ok,
+            measured_speed,
+            measured_curvature,
+            motion_valid,
             sensor_ready,
         )
 
@@ -313,9 +315,9 @@ class RearCasterCompensator(Node):
         angle_error: float,
         proposed_correction: float,
         applied_correction: float,
-        left_reference_rpm: float,
-        right_reference_rpm: float,
-        wheel_tracking_ok: bool,
+        measured_speed: float,
+        measured_curvature: float,
+        motion_valid: bool,
         sensor_ready: bool,
     ) -> None:
         message = Float32MultiArray()
@@ -325,15 +327,15 @@ class RearCasterCompensator(Node):
             float(angle_error),
             float(proposed_correction),
             float(applied_correction),
-            float(left_reference_rpm),
-            float(right_reference_rpm),
+            float(measured_speed),
+            float(measured_curvature),
             float(self._left_rpm) if self._left_rpm is not None else math.nan,
             (
                 float(self._right_rpm)
                 if self._right_rpm is not None
                 else math.nan
             ),
-            1.0 if wheel_tracking_ok else 0.0,
+            1.0 if motion_valid else 0.0,
             1.0 if sensor_ready else 0.0,
         ]
         self._status_pub.publish(message)
@@ -343,7 +345,9 @@ class RearCasterCompensator(Node):
         target_angle: float,
         angle_error: float,
         proposed_correction: float,
-        wheel_tracking_ok: bool,
+        measured_speed: float,
+        measured_curvature: float,
+        motion_valid: bool,
         sensor_ready: bool,
     ) -> None:
         now = self.get_clock().now()
@@ -358,7 +362,9 @@ class RearCasterCompensator(Node):
             f'rear={rear_yaw:+.3f} rad '
             f'error={angle_error:+.3f} rad '
             f'candidate_dw={proposed_correction:+.3f} rad/s '
-            f'wheel_gate={wheel_tracking_ok} sensors_ready={sensor_ready} '
+            f'speed={measured_speed:+.3f} m/s '
+            f'curvature={measured_curvature:+.3f} 1/m '
+            f'motion_valid={motion_valid} sensors_ready={sensor_ready} '
             f'active={self._apply_correction}'
         )
 

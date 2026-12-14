@@ -3,10 +3,15 @@
 This node is inserted between the MPC and `twist_mux`, so it only processes MPC
 commands and does not alter gamepad, handle-controller, or stop-priority inputs.
 It compares the caster target angle with the measured potentiometer yaw. The
-front wheel encoder RPM is used as a gate: caster correction is eligible only
-when both drive wheels are fresh and tracking their reference RPM.
+left and right wheel RPM measurements are converted to vehicle speed and yaw
+rate to estimate the current path curvature. No comparison with commanded RPM
+is used as a correction gate; the encoder data must be fresh and vehicle speed
+must exceed `minimum_speed_for_curvature`.
 The target angle uses the potentiometer sign convention confirmed on the
 vehicle; the angle error is `target yaw - filtered rear yaw`.
+The candidate yaw-rate correction has the opposite sign to that error, so a
+rear caster that has not reached a negative target increases a positive
+left-turn command (and vice versa).
 
 The node starts in shadow mode (`apply_correction: false`). It forwards the MPC
 Twist unchanged, while publishing the candidate correction on
@@ -18,17 +23,26 @@ fields are:
 3. angle error [rad]
 4. candidate yaw correction [rad/s]
 5. applied yaw correction [rad/s]
-6. left reference RPM
-7. right reference RPM
+6. measured forward speed [m/s]
+7. measured path curvature [1/m]
 8. left measured RPM
 9. right measured RPM
-10. front wheel tracking gate (1=true)
-11. sensor freshness gate (1=true)
+10. valid measured motion (1=true)
+11. rear-yaw and RPM freshness (1=true)
 
 The rear yaw uses a first-order low-pass filter in this node. To enable bounded
 correction after reviewing shadow data, set `apply_correction: true` in
-`config/rear_caster_compensator.yaml`. The gain, correction cap, correction
-slew rate, sensor timeout, and wheel tracking tolerances are ROS parameters.
+`config/rear_caster_compensator.yaml`. The correction gain scales linearly with
+absolute measured speed: `angle_error_gain_at_reference_speed` is 0.2 at
+`gain_reference_speed` of 1.5 m/s, preserving the previous gain at that speed.
+The correction cap, slew rate, speed threshold, and sensor timeout are also
+ROS parameters.
 
 The encoder reader uses CAN ID `0x711`, with right RPM in bytes 0-3 and left RPM
-in bytes 4-7, matching the existing wheel odometry decoder.
+in bytes 4-7, matching the existing wheel odometry decoder. Wheel-RPM curvature
+assumes the drive wheels are not slipping.
+
+The mux also receives the original MPC topic at priority 50 and the
+compensated topic at priority 51. If the compensator stops publishing, the
+compensated input expires after 0.3 seconds and the mux falls back to the
+original MPC command.

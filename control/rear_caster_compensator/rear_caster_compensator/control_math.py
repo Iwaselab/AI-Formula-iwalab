@@ -18,31 +18,29 @@ import math
 from typing import Sequence, Tuple
 
 
-def twist_to_wheel_rpm(
-    linear_velocity: float,
-    yaw_rate: float,
+def wheel_rpm_to_motion(
+    left_rpm: float,
+    right_rpm: float,
     wheel_diameter: float,
     wheel_track: float,
     gear_ratio: float,
 ) -> Tuple[float, float]:
-    """Convert a differential-drive Twist into left/right motor RPM."""
+    """Estimate linear and angular velocity from measured wheel RPM."""
     if wheel_diameter <= 0.0 or wheel_track <= 0.0 or gear_ratio <= 0.0:
         raise ValueError('wheel dimensions and gear ratio must be positive')
+    if not math.isfinite(left_rpm) or not math.isfinite(right_rpm):
+        raise ValueError('wheel RPM values must be finite')
 
-    left_angular_velocity = (
-        linear_velocity / (wheel_diameter * 0.5)
-        - (wheel_track / wheel_diameter) * yaw_rate
+    rpm_to_wheel_rad_s = 2.0 * math.pi / (60.0 * gear_ratio)
+    left_velocity = (
+        left_rpm * rpm_to_wheel_rad_s * wheel_diameter * 0.5
     )
-    right_angular_velocity = (
-        linear_velocity / (wheel_diameter * 0.5)
-        + (wheel_track / wheel_diameter) * yaw_rate
+    right_velocity = (
+        right_rpm * rpm_to_wheel_rad_s * wheel_diameter * 0.5
     )
-    rpm_per_rad_s = 60.0 / (2.0 * math.pi) * gear_ratio
-    left_rpm = left_angular_velocity * rpm_per_rad_s
-    right_rpm = right_angular_velocity * rpm_per_rad_s
-    if left_rpm * right_rpm < 0.0:
-        return 0.0, 0.0
-    return left_rpm, right_rpm
+    linear_velocity = 0.5 * (left_velocity + right_velocity)
+    yaw_rate = (right_velocity - left_velocity) / wheel_track
+    return linear_velocity, yaw_rate
 
 
 def decode_wheel_rpm(data: Sequence[int]) -> Tuple[int, int]:
@@ -63,37 +61,40 @@ def decode_wheel_rpm(data: Sequence[int]) -> Tuple[int, int]:
     return left_rpm, right_rpm
 
 
-def wheels_follow_reference(
-    left_reference_rpm: float,
-    right_reference_rpm: float,
-    left_actual_rpm: float,
-    right_actual_rpm: float,
-    absolute_tolerance_rpm: float,
-    relative_tolerance: float,
-) -> bool:
-    """Check that both drive wheels are tracking their requested RPM."""
-    if absolute_tolerance_rpm < 0.0 or relative_tolerance < 0.0:
-        raise ValueError('RPM tracking tolerances cannot be negative')
-
-    left_tolerance = (
-        absolute_tolerance_rpm
-        + relative_tolerance * abs(left_reference_rpm)
-    )
-    right_tolerance = (
-        absolute_tolerance_rpm
-        + relative_tolerance * abs(right_reference_rpm)
-    )
-    return (
-        abs(left_actual_rpm - left_reference_rpm) <= left_tolerance
-        and abs(right_actual_rpm - right_reference_rpm) <= right_tolerance
-    )
-
-
 def limit_value(value: float, magnitude_limit: float) -> float:
     """Clamp a signed value symmetrically."""
     if magnitude_limit < 0.0:
         raise ValueError('magnitude_limit cannot be negative')
     return max(-magnitude_limit, min(magnitude_limit, value))
+
+
+def caster_yaw_rate_correction(
+    target_minus_measured_angle: float,
+    gain: float,
+    maximum_correction: float,
+) -> float:
+    """Increase turn rate when the measured caster angle trails its target."""
+    if gain < 0.0:
+        raise ValueError('gain cannot be negative')
+    return limit_value(
+        -gain * target_minus_measured_angle,
+        maximum_correction,
+    )
+
+
+def speed_scaled_gain(
+    gain_at_reference_speed: float,
+    speed: float,
+    reference_speed: float,
+) -> float:
+    """Scale angle feedback gain linearly with absolute vehicle speed."""
+    if gain_at_reference_speed < 0.0 or reference_speed <= 0.0:
+        raise ValueError(
+            'gain must be non-negative and reference speed positive'
+        )
+    if not math.isfinite(speed):
+        raise ValueError('speed must be finite')
+    return gain_at_reference_speed * abs(speed) / reference_speed
 
 
 def rate_limit(
