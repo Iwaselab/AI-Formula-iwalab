@@ -17,6 +17,8 @@
 import math
 from typing import List, Optional
 
+from vehicle_kinematics.rear_caster import caster_target_angle
+
 
 def wheel_speeds_to_curvature(
     left_angular_velocity: float,
@@ -39,24 +41,6 @@ def wheel_speeds_to_curvature(
 
     angular_velocity = (right_velocity - left_velocity) / wheel_track
     return angular_velocity / linear_velocity
-
-
-def caster_target_angle(
-    curvature: float,
-    wheelbase: float,
-    trail: float,
-    steering_limit: float,
-) -> float:
-    """Return the image-geometry caster angle in Gazebo's joint convention."""
-    if wheelbase <= 0.0 or trail < 0.0:
-        raise ValueError('wheelbase must be positive and trail cannot be negative')
-    if not 0.0 < steering_limit <= math.pi / 2.0:
-        raise ValueError('steering_limit must be in the range (0, pi/2]')
-
-    wheelbase_curvature = wheelbase * curvature
-    trail_term = (trail * curvature) / math.hypot(1.0, wheelbase_curvature)
-    angle = -(math.atan(wheelbase_curvature) + math.asin(trail_term))
-    return max(-steering_limit, min(steering_limit, angle))
 
 
 def caster_target_angle_or_hold(

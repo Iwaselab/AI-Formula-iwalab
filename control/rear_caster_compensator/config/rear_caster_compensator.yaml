@@ -1,0 +1,20 @@
+/**:
+  ros__parameters:
+    wheel:
+      diameter: 0.254
+      tread: 0.60
+      gear_ratio: 1.0
+    caster:
+      wheelbase: 0.761
+      trail: 0.019
+      range_of_motion: 15.0
+    # Shadow-only by default: publish the original MPC Twist unchanged.
+    apply_correction: false
+    minimum_forward_speed: 0.1
+    rear_yaw_filter_time_constant: 0.10
+    sensor_timeout: 0.25
+    wheel_rpm_absolute_tolerance: 30.0
+    wheel_rpm_relative_tolerance: 0.25
+    angle_error_gain: 0.2
+    max_yaw_rate_correction: 0.05
+    max_correction_slew_rate: 0.10

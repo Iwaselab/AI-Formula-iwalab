@@ -21,15 +21,12 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from sample_simulator.rear_caster_model import (
-    caster_target_angle,
-    simulated_joint_angle_to_hardware_yaw,
-)
+from sample_simulator.rear_caster_model import caster_target_angle
 
 
 MUX_TOPIC = '/aiformula_control/twist_mux/cmd_vel'
 ODOM_TOPIC = '/aiformula_sensing/gyro_odometry_publisher/odom'
-REAR_YAW_TOPIC = '/aiformula_sensing/rear_potentiometer/yaw_lpf'
+REAR_YAW_TOPIC = '/aiformula_sensing/rear_potentiometer/yaw'
 RAW_REAR_YAW_TOPIC = '/aiformula_sensing/rear_potentiometer/yaw'
 OPTIONAL_TOPICS = {
     '/aiformula_control/extremum_seeking_mpc/cmd_vel': 'twist',
@@ -322,13 +319,12 @@ def build_rows(
             else math.nan
         )
         target_angle = (
-            simulated_joint_angle_to_hardware_yaw(
-                caster_target_angle(
-                    curvature,
-                    wheelbase=wheelbase,
-                    trail=trail,
-                    steering_limit=steering_limit,
-                )
+            # The potentiometer yaw uses the opposite sign from the image angle b.
+            caster_target_angle(
+                curvature,
+                wheelbase=wheelbase,
+                trail=trail,
+                steering_limit=steering_limit,
             )
             if math.isfinite(curvature)
             else math.nan
