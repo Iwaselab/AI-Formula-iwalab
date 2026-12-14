@@ -319,7 +319,7 @@ def build_rows(
             else math.nan
         )
         target_angle = (
-            # The potentiometer yaw uses the opposite sign from the image angle b.
+            # The model output already matches the measured pot yaw polarity.
             caster_target_angle(
                 curvature,
                 wheelbase=wheelbase,

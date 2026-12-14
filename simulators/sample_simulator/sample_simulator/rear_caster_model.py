@@ -68,8 +68,8 @@ def should_publish_caster_trajectory(
 
 
 def simulated_joint_angle_to_hardware_yaw(joint_angle: float) -> float:
-    """Convert Gazebo's counterclockwise-positive yaw to the hardware convention."""
-    return -joint_angle
+    """Keep the Gazebo joint polarity, which matches the measured pot yaw."""
+    return joint_angle
 
 
 def first_order_step(current: float, target: float, dt: float, time_constant: float) -> float:

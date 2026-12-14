@@ -1,20 +1,23 @@
 # Rear Caster Compensator
 
-This node is inserted between the MPC and `twist_mux`, so it only processes MPC
-commands and does not alter gamepad, handle-controller, or stop-priority inputs.
+This node only processes MPC commands and does not alter gamepad,
+handle-controller, or stop-priority inputs.
 It compares the caster target angle with the measured potentiometer yaw. The
 left and right wheel RPM measurements are converted to vehicle speed and yaw
 rate to estimate the current path curvature. No comparison with commanded RPM
 is used as a correction gate; the encoder data must be fresh and vehicle speed
 must exceed `minimum_speed_for_curvature`.
-The target angle uses the potentiometer sign convention confirmed on the
-vehicle; the angle error is `target yaw - filtered rear yaw`.
+The model target uses the Gazebo-joint polarity, which matches the measured
+potentiometer yaw in the real-vehicle bag; the angle error is
+`target yaw - filtered rear yaw`. The simulator publishes the joint angle
+without an extra sign flip.
 The candidate yaw-rate correction has the opposite sign to that error, so a
 rear caster that has not reached a negative target increases a positive
 left-turn command (and vice versa).
 
-The node starts in shadow mode (`apply_correction: false`). It forwards the MPC
-Twist unchanged, while publishing the candidate correction on
+The node starts in shadow mode (`apply_correction: false`). It does not publish
+to the compensated command topic, so the mux uses the original MPC input;
+candidate corrections are still published on
 `/aiformula_control/rear_caster_compensator/status`. The `Float32MultiArray`
 fields are:
 
@@ -47,7 +50,7 @@ The encoder reader uses CAN ID `0x711`, with right RPM in bytes 0-3 and left RPM
 in bytes 4-7, matching the existing wheel odometry decoder. Wheel-RPM curvature
 assumes the drive wheels are not slipping.
 
-The mux also receives the original MPC topic at priority 50 and the
-compensated topic at priority 51. If the compensator stops publishing, the
-compensated input expires after 0.3 seconds and the mux falls back to the
-original MPC command.
+When correction is enabled, the mux selects the compensated MPC topic at
+priority 51 over the original MPC topic at priority 50. If the compensator
+stops publishing, the compensated input expires after 0.3 seconds and the mux
+falls back to the original MPC command.

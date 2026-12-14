@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""MPC Twist pass-through with shadowable rear-caster compensation."""
+"""Rear-caster compensation for MPC commands, disabled by default."""
 
 import copy
 import math
@@ -22,6 +22,7 @@ import rclpy
 from can_msgs.msg import Frame
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import Float32, Float32MultiArray
 from vehicle_kinematics.rear_caster import caster_target_angle
 
@@ -57,21 +58,27 @@ class RearCasterCompensator(Node):
         self._last_status_log_time = self.get_clock().now()
         self._warned_bad_encoder = False
 
-        queue_size = 100
+        command_queue_size = 10
         self._command_sub = self.create_subscription(
-            Twist, 'sub_mpc_cmd_vel', self._on_command, queue_size
+            Twist, 'sub_mpc_cmd_vel', self._on_command, command_queue_size
         )
         self._rear_yaw_sub = self.create_subscription(
-            Float32, 'sub_rear_yaw', self._on_rear_yaw, queue_size
+            Float32,
+            'sub_rear_yaw',
+            self._on_rear_yaw,
+            qos_profile_sensor_data,
         )
         self._encoder_sub = self.create_subscription(
-            Frame, 'sub_can', self._on_can_frame, queue_size
+            Frame,
+            'sub_can',
+            self._on_can_frame,
+            qos_profile_sensor_data,
         )
         self._command_pub = self.create_publisher(
-            Twist, 'pub_compensated_cmd_vel', queue_size
+            Twist, 'pub_compensated_cmd_vel', command_queue_size
         )
         self._status_pub = self.create_publisher(
-            Float32MultiArray, 'pub_status', queue_size
+            Float32MultiArray, 'pub_status', command_queue_size
         )
         self.get_logger().info(
             'Rear-caster compensator started in '
@@ -247,7 +254,7 @@ class RearCasterCompensator(Node):
                 motion_valid = math.isfinite(measured_curvature)
 
         if rear_yaw_ready and motion_valid:
-            # The physical potentiometer sign is opposite to image angle b.
+            # The model's Gazebo-joint polarity matches the measured pot yaw.
             target_angle = caster_target_angle(
                 measured_curvature,
                 self._wheelbase,
@@ -309,7 +316,8 @@ class RearCasterCompensator(Node):
             self.get_logger().error(
                 'Received non-finite MPC Twist; publishing zero'
             )
-        self._command_pub.publish(output)
+        if self._apply_correction:
+            self._command_pub.publish(output)
         self._publish_status(
             target_angle,
             angle_error,

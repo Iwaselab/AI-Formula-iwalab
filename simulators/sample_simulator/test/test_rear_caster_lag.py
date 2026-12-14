@@ -91,11 +91,18 @@ def test_caster_target_saturates_in_both_turn_directions():
     assert right_turn == pytest.approx(limit)
 
 
-def test_simulated_joint_yaw_uses_hardware_clockwise_positive_convention():
-    assert simulated_joint_angle_to_hardware_yaw(math.radians(12.0)) == pytest.approx(
-        math.radians(-12.0))
-    assert simulated_joint_angle_to_hardware_yaw(math.radians(-12.0)) == pytest.approx(
-        math.radians(12.0))
+def test_simulated_joint_yaw_matches_hardware_potentiometer_polarity():
+    left_turn_joint_angle = caster_target_angle(
+        curvature=0.2,
+        wheelbase=0.761,
+        trail=0.019,
+        steering_limit=math.radians(15.0),
+    )
+
+    assert left_turn_joint_angle < 0.0
+    assert simulated_joint_angle_to_hardware_yaw(
+        left_turn_joint_angle
+    ) == pytest.approx(left_turn_joint_angle)
 
 
 def test_caster_holds_below_speed_threshold_and_tracks_above_it():
