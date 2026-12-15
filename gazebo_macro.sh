@@ -105,21 +105,29 @@ tmux send-keys -t $SESSION:11 "source /opt/ros/foxy/setup.bash" C-m
 tmux send-keys -t $SESSION:11 "source install/setup.bash" C-m
 tmux send-keys -t $SESSION:11 "sleep 30 && ros2 launch extremum_seeking_mpc extremum_seeking_mpc.launch.py" C-m
 
-# 12つ目のウィンドウ: rear_potentiometer_logger
+# 12つ目のウィンドウ: ROSBAGレコード
 tmux new-window -t $SESSION
 tmux send-keys -t $SESSION:12 "cd ~/workspace/ros2_ws_git" C-m
 tmux send-keys -t $SESSION:12 "source /opt/ros/foxy/setup.bash" C-m
 tmux send-keys -t $SESSION:12 "source install/setup.bash" C-m
 tmux send-keys -t $SESSION:12 "cd ~/workspace/ros2_ws_git/src/AI-Formula-iwalab" C-m
-tmux send-keys -t $SESSION:12 "sleep 30 && python3 rear_potentiometer_logger.py --topic /aiformula_sensing/rear_potentiometer/yaw --output rear_potentiometer_log.csv" C-m
+tmux send-keys -t $SESSION:12 "sleep 30 && bash ~/workspace/ros2_ws_git/record_aiformula_tdu_mcap.sh test_true4" C-m
 
-# 13つ目のウィンドウ: twist_logger.py
-tmux new-window -t $SESSION
-tmux send-keys -t $SESSION:13 "cd ~/workspace/ros2_ws_git" C-m
-tmux send-keys -t $SESSION:13 "source /opt/ros/foxy/setup.bash" C-m
-tmux send-keys -t $SESSION:13 "source install/setup.bash" C-m
-tmux send-keys -t $SESSION:13 "cd ~/workspace/ros2_ws_git/src/AI-Formula-iwalab" C-m
-tmux send-keys -t $SESSION:13 "sleep 30 && python3 twist_logger.py --topic /aiformula_control/extremum_seeking_mpc/cmd_vel --output twist_log.csv" C-m
+# # 12つ目のウィンドウ: rear_potentiometer_logger
+# tmux new-window -t $SESSION
+# tmux send-keys -t $SESSION:12 "cd ~/workspace/ros2_ws_git" C-m
+# tmux send-keys -t $SESSION:12 "source /opt/ros/foxy/setup.bash" C-m
+# tmux send-keys -t $SESSION:12 "source install/setup.bash" C-m
+# tmux send-keys -t $SESSION:12 "cd ~/workspace/ros2_ws_git/src/AI-Formula-iwalab" C-m
+# tmux send-keys -t $SESSION:12 "sleep 30 && python3 rear_potentiometer_logger.py --topic /aiformula_sensing/rear_potentiometer/yaw --output rear_potentiometer_log.csv" C-m
+
+# # 13つ目のウィンドウ: twist_logger.py
+# tmux new-window -t $SESSION
+# tmux send-keys -t $SESSION:13 "cd ~/workspace/ros2_ws_git" C-m
+# tmux send-keys -t $SESSION:13 "source /opt/ros/foxy/setup.bash" C-m
+# tmux send-keys -t $SESSION:13 "source install/setup.bash" C-m
+# tmux send-keys -t $SESSION:13 "cd ~/workspace/ros2_ws_git/src/AI-Formula-iwalab" C-m
+# tmux send-keys -t $SESSION:13 "sleep 30 && python3 twist_logger.py --topic /aiformula_control/extremum_seeking_mpc/cmd_vel --output twist_log.csv" C-m
 
 # # 12つ目のウィンドウ: road_surface_segmenter
 # tmux new-window -t $SESSION

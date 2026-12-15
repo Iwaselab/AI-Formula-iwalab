@@ -28,10 +28,12 @@ MUX_TOPIC = '/aiformula_control/twist_mux/cmd_vel'
 ODOM_TOPIC = '/aiformula_sensing/gyro_odometry_publisher/odom'
 REAR_YAW_TOPIC = '/aiformula_sensing/rear_potentiometer/yaw'
 RAW_REAR_YAW_TOPIC = '/aiformula_sensing/rear_potentiometer/yaw'
+COMPENSATOR_STATUS_TOPIC = '/aiformula_control/rear_caster_compensator/status'
 OPTIONAL_TOPICS = {
     '/aiformula_control/extremum_seeking_mpc/cmd_vel': 'twist',
     '/aiformula_control/gamepad/cmd_vel': 'twist',
     RAW_REAR_YAW_TOPIC: 'yaw',
+    COMPENSATOR_STATUS_TOPIC: 'float_array',
 }
 REQUIRED_TOPICS = {
     MUX_TOPIC: 'twist',
@@ -104,6 +106,20 @@ def pearson_correlation(
     ) / (first_norm * second_norm)
 
 
+def _decode_topic_value(kind: str, message) -> object:
+    """Extract a lightweight Python value from a ROS 2 message."""
+    if kind == 'twist':
+        return (
+            float(message.linear.x),
+            float(message.angular.z),
+        )
+    if kind == 'odometry':
+        return float(message.twist.twist.angular.z)
+    if kind == 'float_array':
+        return tuple(float(value) for value in message.data)
+    return float(message.data)
+
+
 def read_bag(bag_path: Path, storage_id: str) -> Dict[str, List[Sample]]:
     """Read only the command, rear-angle, and odometry topics needed."""
     try:
@@ -154,15 +170,7 @@ def read_bag(bag_path: Path, storage_id: str) -> Dict[str, List[Sample]]:
             if topic not in selected_topics:
                 continue
             message = deserialize_message(serialized, message_types[topic])
-            if selected_topics[topic] == 'twist':
-                value = (
-                    float(message.linear.x),
-                    float(message.angular.z),
-                )
-            elif selected_topics[topic] == 'odometry':
-                value = float(message.twist.twist.angular.z)
-            else:
-                value = float(message.data)
+            value = _decode_topic_value(selected_topics[topic], message)
             samples[topic].append((timestamp_ns / 1e9, value))
     finally:
         reader.close()
@@ -186,7 +194,7 @@ def read_bag_via_playback(
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.node import Node
     from rclpy.qos import QoSProfile, ReliabilityPolicy
-    from std_msgs.msg import Float32
+    from std_msgs.msg import Float32, Float32MultiArray
 
     topic_kinds = {
         **REQUIRED_TOPICS,
@@ -199,6 +207,7 @@ def read_bag_via_playback(
         'twist': Twist,
         'odometry': Odometry,
         'yaw': Float32,
+        'float_array': Float32MultiArray,
     }
 
     class BagCapture(Node):
@@ -221,15 +230,7 @@ def read_bag_via_playback(
         @staticmethod
         def make_callback(topic: str, kind: str):
             def callback(message) -> None:
-                if kind == 'twist':
-                    value = (
-                        float(message.linear.x),
-                        float(message.angular.z),
-                    )
-                elif kind == 'odometry':
-                    value = float(message.twist.twist.angular.z)
-                else:
-                    value = float(message.data)
+                value = _decode_topic_value(kind, message)
                 samples[topic].append((time.monotonic(), value))
 
             return callback
@@ -446,7 +447,7 @@ def write_plot(path: Path, rows: Sequence[dict], lag_rows: Sequence[dict]) -> bo
     axes[0].plot(
         times,
         [row['rear_yaw_lpf_rad'] for row in rows],
-        label='potentiometer LPF',
+        label='measured rear yaw',
     )
     axes[0].set_ylabel('rear yaw [rad]')
     axes[0].legend()
@@ -497,6 +498,116 @@ def write_plot(path: Path, rows: Sequence[dict], lag_rows: Sequence[dict]) -> bo
     axes[3].set_ylabel('Pearson r')
     axes[3].set_ylim(-1.0, 1.0)
     axes[3].grid(True)
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+    return True
+
+
+def build_status_rows(
+    status_samples: Sequence[Sample], start_time: float
+) -> List[dict]:
+    """Build CSV/plot rows from rear_caster_compensator/status messages."""
+    rows = []
+    for timestamp, values in status_samples:
+        if not isinstance(values, tuple) or len(values) < 11:
+            continue
+        rows.append(
+            {
+                'time_s': timestamp - start_time,
+                'target_yaw_rad': values[0],
+                'filtered_rear_yaw_rad': values[1],
+                'angle_error_rad': values[2],
+                'candidate_yaw_correction_rad_s': values[3],
+                'applied_yaw_correction_rad_s': values[4],
+                'measured_speed_mps': values[5],
+                'measured_curvature_inv_m': values[6],
+                'left_rpm': values[7],
+                'right_rpm': values[8],
+                'motion_valid': values[9],
+                'sensors_ready': values[10],
+            }
+        )
+    return rows
+
+
+def write_status_plot(path: Path, status_rows: Sequence[dict]) -> bool:
+    """Plot internal rear_caster_compensator/status diagnostics."""
+    try:
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return False
+
+    times = [row['time_s'] for row in status_rows]
+    figure, axes = plt.subplots(4, 1, figsize=(12, 12), constrained_layout=True)
+
+    axes[0].plot(
+        times,
+        [row['target_yaw_rad'] for row in status_rows],
+        label='model target',
+    )
+    axes[0].plot(
+        times,
+        [row['filtered_rear_yaw_rad'] for row in status_rows],
+        label='filtered rear yaw',
+    )
+    axes[0].plot(
+        times,
+        [row['angle_error_rad'] for row in status_rows],
+        label='angle error (target - filtered)',
+        alpha=0.8,
+    )
+    axes[0].set_ylabel('rear yaw [rad]')
+    axes[0].legend()
+    axes[0].grid(True)
+
+    axes[1].plot(
+        times,
+        [row['candidate_yaw_correction_rad_s'] for row in status_rows],
+        label='candidate correction',
+    )
+    axes[1].plot(
+        times,
+        [row['applied_yaw_correction_rad_s'] for row in status_rows],
+        label='applied correction',
+    )
+    axes[1].set_ylabel('yaw correction [rad/s]')
+    axes[1].legend()
+    axes[1].grid(True)
+
+    axes[2].plot(
+        times,
+        [row['measured_speed_mps'] for row in status_rows],
+        label='measured speed [m/s]',
+    )
+    axes[2].plot(
+        times,
+        [row['measured_curvature_inv_m'] for row in status_rows],
+        label='measured curvature [1/m]',
+    )
+    axes[2].set_ylabel('speed / curvature')
+    axes[2].legend()
+    axes[2].grid(True)
+
+    axes[3].step(
+        times,
+        [row['motion_valid'] for row in status_rows],
+        where='post',
+        label='motion_valid',
+    )
+    axes[3].step(
+        times,
+        [row['sensors_ready'] for row in status_rows],
+        where='post',
+        label='sensors_ready',
+    )
+    axes[3].set_xlabel('time [s]')
+    axes[3].set_ylabel('gate (0/1)')
+    axes[3].set_ylim(-0.1, 1.1)
+    axes[3].legend()
+    axes[3].grid(True)
+
     figure.savefig(path, dpi=150)
     plt.close(figure)
     return True
@@ -586,6 +697,18 @@ def analyze(args: argparse.Namespace) -> None:
             'matplotlib is unavailable; CSV and JSON outputs were created '
             'without a plot.',
             file=sys.stderr,
+        )
+
+    status_rows = build_status_rows(
+        samples.get(COMPENSATOR_STATUS_TOPIC, []),
+        start_time=samples[MUX_TOPIC][0][0],
+    )
+    if status_rows:
+        write_csv(
+            output_dir / 'rear_caster_compensator_status.csv', status_rows
+        )
+        write_status_plot(
+            output_dir / 'rear_caster_compensator_status.png', status_rows
         )
 
     print(f"Valid turning samples: {summary['valid_turn_samples']}")
