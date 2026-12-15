@@ -10,6 +10,8 @@
   <depend>common_python</depend>
   <depend>sample_vehicle</depend>
   <depend>vehicle_kinematics</depend>
+  <exec_depend>can_msgs</exec_depend>
+  <exec_depend>sample_launchers</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>builtin_interfaces</exec_depend>
   <exec_depend>gazebo_ros</exec_depend>

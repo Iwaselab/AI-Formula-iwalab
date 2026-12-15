@@ -18,7 +18,14 @@ def generate_launch_description():
             "autopilot",
             default_value="false",
             description="If true, robot runs autonomously",
-        )
+        ),
+        DeclareLaunchArgument(
+            "apply_rear_caster_correction",
+            default_value="false",
+            description=(
+                "Enable rear-caster correction for MPC commands"
+            ),
+        ),
     )
 
     vehicle_tf_broadcaster = IncludeLaunchDescription(
@@ -91,6 +98,9 @@ def generate_launch_description():
         launch_arguments={
             "use_rviz": "false",
             "use_runtime_monitor": "false",
+            "apply_rear_caster_correction": LaunchConfiguration(
+                "apply_rear_caster_correction"
+            ),
         }.items(),
     )
     motor_controller = IncludeLaunchDescription(

@@ -21,6 +21,7 @@ from typing import Optional
 import rclpy
 from can_msgs.msg import Frame
 from geometry_msgs.msg import Twist
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import Float32, Float32MultiArray
@@ -30,6 +31,7 @@ from .control_math import (
     caster_yaw_rate_correction,
     command_speed_allows_correction,
     decode_wheel_rpm,
+    low_pass_filter,
     speed_scaled_gain,
     update_applied_correction,
     wheel_rpm_to_motion,
@@ -45,13 +47,17 @@ class RearCasterCompensator(Node):
     def __init__(self) -> None:
         super().__init__('rear_caster_compensator')
         self._declare_parameters()
-        self._read_parameters()
+        self._apply_parameter_values(self._current_parameter_dict())
+        self.add_on_set_parameters_callback(self._on_parameters_set)
 
         self._rear_yaw: Optional[float] = None
         self._rear_yaw_time = None
         self._rear_yaw_filter_time = None
         self._left_rpm: Optional[int] = None
         self._right_rpm: Optional[int] = None
+        self._filtered_speed: Optional[float] = None
+        self._filtered_yaw_rate: Optional[float] = None
+        self._motion_filter_time = None
         self._wheel_rpm_time = None
         self._last_control_time = None
         self._last_applied_correction = 0.0
@@ -96,80 +102,124 @@ class RearCasterCompensator(Node):
         self.declare_parameter('minimum_speed_for_curvature', 0.1)
         self.declare_parameter('minimum_command_speed_for_correction', 0.1)
         self.declare_parameter('rear_yaw_filter_time_constant', 0.10)
+        self.declare_parameter('motion_filter_time_constant', 0.10)
         self.declare_parameter('sensor_timeout', 0.25)
         self.declare_parameter('command_gap_reset_timeout', 0.3)
         self.declare_parameter('angle_error_gain_at_reference_speed', 0.2)
         self.declare_parameter('gain_reference_speed', 1.5)
+        self.declare_parameter('angle_error_deadband', 0.0)
         self.declare_parameter('max_yaw_rate_correction', 0.05)
         self.declare_parameter('max_correction_slew_rate', 0.10)
 
-    def _read_parameters(self) -> None:
-        self._apply_correction = bool(
-            self.get_parameter('apply_correction').value
+    def _current_parameter_dict(self) -> dict:
+        names = (
+            'apply_correction',
+            'wheel.diameter',
+            'wheel.tread',
+            'wheel.gear_ratio',
+            'caster.wheelbase',
+            'caster.trail',
+            'caster.range_of_motion',
+            'minimum_speed_for_curvature',
+            'minimum_command_speed_for_correction',
+            'rear_yaw_filter_time_constant',
+            'motion_filter_time_constant',
+            'sensor_timeout',
+            'command_gap_reset_timeout',
+            'angle_error_gain_at_reference_speed',
+            'gain_reference_speed',
+            'angle_error_deadband',
+            'max_yaw_rate_correction',
+            'max_correction_slew_rate',
         )
-        self._wheel_diameter = float(
-            self.get_parameter('wheel.diameter').value
+        return {name: self.get_parameter(name).value for name in names}
+
+    def _apply_parameter_values(self, values: dict) -> None:
+        wheel_diameter = float(values['wheel.diameter'])
+        wheel_track = float(values['wheel.tread'])
+        gear_ratio = float(values['wheel.gear_ratio'])
+        wheelbase = float(values['caster.wheelbase'])
+        trail = float(values['caster.trail'])
+        steering_limit = math.radians(float(values['caster.range_of_motion']))
+        minimum_speed_for_curvature = float(
+            values['minimum_speed_for_curvature']
         )
-        self._wheel_track = float(self.get_parameter('wheel.tread').value)
-        self._gear_ratio = float(self.get_parameter('wheel.gear_ratio').value)
-        self._wheelbase = float(self.get_parameter('caster.wheelbase').value)
-        self._trail = float(self.get_parameter('caster.trail').value)
-        self._steering_limit = math.radians(
-            float(self.get_parameter('caster.range_of_motion').value)
+        minimum_command_speed_for_correction = float(
+            values['minimum_command_speed_for_correction']
         )
-        self._minimum_speed_for_curvature = float(
-            self.get_parameter('minimum_speed_for_curvature').value
+        rear_yaw_filter_time_constant = float(
+            values['rear_yaw_filter_time_constant']
         )
-        self._minimum_command_speed_for_correction = float(
-            self.get_parameter(
-                'minimum_command_speed_for_correction'
-            ).value
+        motion_filter_time_constant = float(
+            values['motion_filter_time_constant']
         )
-        self._rear_yaw_filter_time_constant = float(
-            self.get_parameter('rear_yaw_filter_time_constant').value
+        sensor_timeout = float(values['sensor_timeout'])
+        command_gap_reset_timeout = float(values['command_gap_reset_timeout'])
+        angle_error_gain_at_reference_speed = float(
+            values['angle_error_gain_at_reference_speed']
         )
-        self._sensor_timeout = float(
-            self.get_parameter('sensor_timeout').value
-        )
-        self._command_gap_reset_timeout = float(
-            self.get_parameter('command_gap_reset_timeout').value
-        )
-        self._angle_error_gain_at_reference_speed = float(
-            self.get_parameter('angle_error_gain_at_reference_speed').value
-        )
-        self._gain_reference_speed = float(
-            self.get_parameter('gain_reference_speed').value
-        )
-        self._max_yaw_rate_correction = float(
-            self.get_parameter('max_yaw_rate_correction').value
-        )
-        self._max_correction_slew_rate = float(
-            self.get_parameter('max_correction_slew_rate').value
-        )
+        gain_reference_speed = float(values['gain_reference_speed'])
+        angle_error_deadband = float(values['angle_error_deadband'])
+        max_yaw_rate_correction = float(values['max_yaw_rate_correction'])
+        max_correction_slew_rate = float(values['max_correction_slew_rate'])
 
         if (
-            self._wheel_diameter <= 0.0
-            or self._wheel_track <= 0.0
-            or self._gear_ratio <= 0.0
-            or self._wheelbase <= 0.0
-            or self._trail < 0.0
-            or not 0.0
-            < self._steering_limit
-            <= math.pi / 2.0
+            wheel_diameter <= 0.0
+            or wheel_track <= 0.0
+            or gear_ratio <= 0.0
+            or wheelbase <= 0.0
+            or trail < 0.0
+            or not 0.0 < steering_limit <= math.pi / 2.0
         ):
             raise ValueError('invalid wheel or caster geometry parameter')
         if (
-            self._minimum_speed_for_curvature < 0.0
-            or self._minimum_command_speed_for_correction <= 0.0
-            or self._rear_yaw_filter_time_constant < 0.0
-            or self._sensor_timeout <= 0.0
-            or self._command_gap_reset_timeout <= 0.0
-            or self._angle_error_gain_at_reference_speed < 0.0
-            or self._gain_reference_speed <= 0.0
-            or self._max_yaw_rate_correction < 0.0
-            or self._max_correction_slew_rate < 0.0
+            minimum_speed_for_curvature < 0.0
+            or minimum_command_speed_for_correction <= 0.0
+            or rear_yaw_filter_time_constant < 0.0
+            or motion_filter_time_constant < 0.0
+            or sensor_timeout <= 0.0
+            or command_gap_reset_timeout <= 0.0
+            or angle_error_gain_at_reference_speed < 0.0
+            or gain_reference_speed <= 0.0
+            or angle_error_deadband < 0.0
+            or max_yaw_rate_correction < 0.0
+            or max_correction_slew_rate < 0.0
         ):
             raise ValueError('invalid compensator threshold or gain')
+
+        self._apply_correction = bool(values['apply_correction'])
+        self._wheel_diameter = wheel_diameter
+        self._wheel_track = wheel_track
+        self._gear_ratio = gear_ratio
+        self._wheelbase = wheelbase
+        self._trail = trail
+        self._steering_limit = steering_limit
+        self._minimum_speed_for_curvature = minimum_speed_for_curvature
+        self._minimum_command_speed_for_correction = (
+            minimum_command_speed_for_correction
+        )
+        self._rear_yaw_filter_time_constant = rear_yaw_filter_time_constant
+        self._motion_filter_time_constant = motion_filter_time_constant
+        self._sensor_timeout = sensor_timeout
+        self._command_gap_reset_timeout = command_gap_reset_timeout
+        self._angle_error_gain_at_reference_speed = (
+            angle_error_gain_at_reference_speed
+        )
+        self._gain_reference_speed = gain_reference_speed
+        self._angle_error_deadband = angle_error_deadband
+        self._max_yaw_rate_correction = max_yaw_rate_correction
+        self._max_correction_slew_rate = max_correction_slew_rate
+
+    def _on_parameters_set(self, params) -> SetParametersResult:
+        candidate = self._current_parameter_dict()
+        for param in params:
+            if param.name in candidate:
+                candidate[param.name] = param.value
+        try:
+            self._apply_parameter_values(candidate)
+        except (TypeError, ValueError) as error:
+            return SetParametersResult(successful=False, reason=str(error))
+        return SetParametersResult(successful=True)
 
     def _on_rear_yaw(self, message: Float32) -> None:
         raw_yaw = float(message.data)
@@ -177,16 +227,13 @@ class RearCasterCompensator(Node):
         if self._rear_yaw is None or self._rear_yaw_filter_time is None:
             self._rear_yaw = raw_yaw
         else:
-            dt = (
-                (now - self._rear_yaw_filter_time).nanoseconds
-                / 1e9
+            dt = (now - self._rear_yaw_filter_time).nanoseconds / 1e9
+            self._rear_yaw = low_pass_filter(
+                self._rear_yaw,
+                raw_yaw,
+                dt,
+                self._rear_yaw_filter_time_constant,
             )
-            tau = self._rear_yaw_filter_time_constant
-            if dt > 0.0 and tau > 0.0:
-                alpha = -math.expm1(-dt / tau)
-                self._rear_yaw += alpha * (raw_yaw - self._rear_yaw)
-            else:
-                self._rear_yaw = raw_yaw
         self._rear_yaw_time = now
         self._rear_yaw_filter_time = now
 
@@ -194,7 +241,14 @@ class RearCasterCompensator(Node):
         if message.id != ENCODER_CAN_ID:
             return
         try:
-            self._left_rpm, self._right_rpm = decode_wheel_rpm(message.data)
+            left_rpm, right_rpm = decode_wheel_rpm(message.data)
+            raw_speed, raw_yaw_rate = wheel_rpm_to_motion(
+                left_rpm,
+                right_rpm,
+                self._wheel_diameter,
+                self._wheel_track,
+                self._gear_ratio,
+            )
         except ValueError as error:
             if not self._warned_bad_encoder:
                 self.get_logger().warning(
@@ -203,7 +257,32 @@ class RearCasterCompensator(Node):
                 self._warned_bad_encoder = True
             return
         self._warned_bad_encoder = False
-        self._wheel_rpm_time = self.get_clock().now()
+        now = self.get_clock().now()
+        self._left_rpm = left_rpm
+        self._right_rpm = right_rpm
+        if (
+            self._filtered_speed is None
+            or self._filtered_yaw_rate is None
+            or self._motion_filter_time is None
+        ):
+            self._filtered_speed = raw_speed
+            self._filtered_yaw_rate = raw_yaw_rate
+        else:
+            dt = (now - self._motion_filter_time).nanoseconds / 1e9
+            self._filtered_speed = low_pass_filter(
+                self._filtered_speed,
+                raw_speed,
+                dt,
+                self._motion_filter_time_constant,
+            )
+            self._filtered_yaw_rate = low_pass_filter(
+                self._filtered_yaw_rate,
+                raw_yaw_rate,
+                dt,
+                self._motion_filter_time_constant,
+            )
+        self._motion_filter_time = now
+        self._wheel_rpm_time = now
 
     def _is_fresh(self, timestamp) -> bool:
         if timestamp is None:
@@ -236,18 +315,13 @@ class RearCasterCompensator(Node):
 
         if (
             wheel_rpm_ready
-            and self._left_rpm is not None
-            and self._right_rpm is not None
+            and self._filtered_speed is not None
+            and self._filtered_yaw_rate is not None
         ):
-            measured_speed, measured_yaw_rate = wheel_rpm_to_motion(
-                self._left_rpm,
-                self._right_rpm,
-                self._wheel_diameter,
-                self._wheel_track,
-                self._gear_ratio,
-            )
+            measured_speed = self._filtered_speed
+            measured_yaw_rate = self._filtered_yaw_rate
             if (
-                abs(measured_speed) >= self._minimum_speed_for_curvature
+                measured_speed >= self._minimum_speed_for_curvature
                 and math.isfinite(measured_yaw_rate)
             ):
                 measured_curvature = measured_yaw_rate / measured_speed
@@ -278,6 +352,7 @@ class RearCasterCompensator(Node):
                 angle_error,
                 current_gain,
                 self._max_yaw_rate_correction,
+                deadband=self._angle_error_deadband,
             )
             if (
                 sensor_ready

@@ -29,10 +29,27 @@ def generate_launch_description():
             default_value="false",
             description="If true, run the GUI for diagnostics",
         ),
+        DeclareLaunchArgument(
+            "apply_rear_caster_correction",
+            default_value="false",
+            description=(
+                "Apply rear-caster correction; intended for simulation tests"
+            ),
+        ),
+        DeclareLaunchArgument(
+            "use_sim_time",
+            default_value="false",
+            description="Use simulation (Gazebo) clock if true",
+        ),
     )
 
     ROS_PARAM_CONFIG = (
         osp.join(LAUNCHERS_DIR, "config", "twist_mux.yaml"),
+    )
+    wheel_config = osp.join(
+        get_package_share_directory("sample_vehicle"),
+        "config",
+        "wheel.yaml",
     )
     compensator_param_config = osp.join(
         get_package_share_directory("rear_caster_compensator"),
@@ -45,7 +62,16 @@ def generate_launch_description():
         name="rear_caster_compensator",
         namespace="/aiformula_control",
         output="screen",
-        parameters=[compensator_param_config],
+        parameters=[
+            wheel_config,
+            compensator_param_config,
+            {
+                "apply_correction": LaunchConfiguration(
+                    "apply_rear_caster_correction"
+                ),
+                "use_sim_time": LaunchConfiguration("use_sim_time"),
+            },
+        ],
         remappings=[
             (
                 "sub_mpc_cmd_vel",
@@ -90,7 +116,11 @@ def generate_launch_description():
             "--log-level",
             LaunchConfiguration('log_level'),
         ],
-        parameters=[*ROS_PARAM_CONFIG, twist_mux_topics],
+        parameters=[
+            *ROS_PARAM_CONFIG,
+            twist_mux_topics,
+            {"use_sim_time": LaunchConfiguration("use_sim_time")},
+        ],
         remappings=[
             (
                 "cmd_vel_out",

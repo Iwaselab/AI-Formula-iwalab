@@ -68,16 +68,44 @@ def limit_value(value: float, magnitude_limit: float) -> float:
     return max(-magnitude_limit, min(magnitude_limit, value))
 
 
+def apply_deadband(value: float, deadband: float) -> float:
+    """Zero out values within +/- deadband and shift outside continuously."""
+    if deadband < 0.0:
+        raise ValueError('deadband cannot be negative')
+    if not math.isfinite(value):
+        return value
+    if abs(value) <= deadband:
+        return 0.0
+    return value - math.copysign(deadband, value)
+
+
+def low_pass_filter(
+    previous: float,
+    raw: float,
+    dt: float,
+    time_constant: float,
+) -> float:
+    """Apply a first-order exponential low-pass filter."""
+    if time_constant < 0.0:
+        raise ValueError('time_constant cannot be negative')
+    if dt <= 0.0 or time_constant == 0.0:
+        return raw
+    alpha = -math.expm1(-dt / time_constant)
+    return previous + alpha * (raw - previous)
+
+
 def caster_yaw_rate_correction(
     target_minus_measured_angle: float,
     gain: float,
     maximum_correction: float,
+    deadband: float = 0.0,
 ) -> float:
     """Increase turn rate when the measured caster angle trails its target."""
     if gain < 0.0:
         raise ValueError('gain cannot be negative')
+    effective_error = apply_deadband(target_minus_measured_angle, deadband)
     return limit_value(
-        -gain * target_minus_measured_angle,
+        -gain * effective_error,
         maximum_correction,
     )
 
@@ -101,12 +129,12 @@ def command_speed_allows_correction(
     linear_velocity: float,
     minimum_speed: float,
 ) -> bool:
-    """Reject correction for stop commands and non-finite speeds."""
+    """Reject correction for stop, reverse, and non-finite commands."""
     if minimum_speed <= 0.0:
         raise ValueError('minimum command speed must be positive')
     return (
         math.isfinite(linear_velocity)
-        and abs(linear_velocity) >= minimum_speed
+        and linear_velocity >= minimum_speed
     )
 
 

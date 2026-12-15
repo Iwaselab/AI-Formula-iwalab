@@ -2,6 +2,19 @@
 
 # tmuxセッション名
 SESSION=ros2_ws_git_macro
+APPLY_REAR_CASTER_CORRECTION="${1:-false}"
+
+case "$APPLY_REAR_CASTER_CORRECTION" in
+    true|false)
+        ;;
+    *)
+        echo "Usage: $0 [true|false]" >&2
+        exit 2
+        ;;
+esac
+
+GAZEBO_LAUNCH="ros2 launch sample_simulator gazebo_simulator.launch.py"
+GAZEBO_LAUNCH+=" apply_rear_caster_correction:=$APPLY_REAR_CASTER_CORRECTION"
 
 # セッション開始
 tmux new-session -d -s $SESSION
@@ -10,7 +23,7 @@ tmux new-session -d -s $SESSION
 tmux send-keys -t $SESSION "cd ~/workspace/ros2_ws_git" C-m
 tmux send-keys -t $SESSION "source /opt/ros/foxy/setup.bash" C-m
 tmux send-keys -t $SESSION "source install/setup.bash" C-m
-tmux send-keys -t $SESSION "ros2 launch sample_simulator gazebo_simulator.launch.py" C-m 
+tmux send-keys -t $SESSION "$GAZEBO_LAUNCH" C-m
 
 # 1つ目のウィンドウ: rviz2
 tmux new-window -t $SESSION

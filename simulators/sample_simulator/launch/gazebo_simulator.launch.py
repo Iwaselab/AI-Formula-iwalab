@@ -41,7 +41,11 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "world_path",
             default_value=[
-                osp.join(get_package_share_directory("sample_simulator"), "worlds", ""),
+                osp.join(
+                    get_package_share_directory("sample_simulator"),
+                    "worlds",
+                    "",
+                ),
                 LaunchConfiguration("world_name"), "/",
                 LaunchConfiguration("vehicle_name"), ".model"
             ],
@@ -55,19 +59,32 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "caster_time_constant",
             default_value="0.5",
-            description="Temporary first-order time constant for the rear caster [s]",
+            description=(
+                "Temporary first-order time constant for the rear caster [s]"
+            ),
         ),
         DeclareLaunchArgument(
             "caster_hold_speed_threshold",
             default_value="0.05",
-            description="Hold rear caster angle below this contact speed [m/s]",
+            description=(
+                "Hold rear caster angle below this contact speed [m/s]"
+            ),
+        ),
+        DeclareLaunchArgument(
+            "apply_rear_caster_correction",
+            default_value="false",
+            description=(
+                "Enable MPC rear-caster correction for simulation tests"
+            ),
         ),
     )
 
     tf_static_publisher = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            osp.join(get_package_share_directory("sample_vehicle"),
-                     "launch/vehicle_tf_broadcaster.launch.py"),
+            osp.join(
+                get_package_share_directory("sample_vehicle"),
+                "launch/vehicle_tf_broadcaster.launch.py",
+            ),
         ),
         launch_arguments={
             "vehicle_name": VEHICLE_NAME,
@@ -75,12 +92,17 @@ def generate_launch_description():
         }.items(),
     )
     # ExecuteProcess(
-    # cmd=["export", "GAZEBO_MODEL_PATH=$(ros2 pkg prefix vehicle)/share/vehicle/xacro"],
+    # cmd=[
+    #     "export",
+    #     "GAZEBO_MODEL_PATH=$(ros2 pkg prefix vehicle)/share/vehicle/xacro",
+    # ],
     # shell=True),
     gzserver = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            osp.join(get_package_share_directory("gazebo_ros"),
-                     "launch/gzserver.launch.py"),
+            osp.join(
+                get_package_share_directory("gazebo_ros"),
+                "launch/gzserver.launch.py",
+            ),
         ),
         launch_arguments={
             "world": LaunchConfiguration("world_path"),
@@ -120,10 +142,43 @@ def generate_launch_description():
             {
                 'use_sim_time': LaunchConfiguration('use_sim_time'),
                 'time_constant': LaunchConfiguration('caster_time_constant'),
-                'hold_speed_threshold': LaunchConfiguration('caster_hold_speed_threshold'),
+                'hold_speed_threshold': LaunchConfiguration(
+                    'caster_hold_speed_threshold'
+                ),
                 'update_rate': 30.0,
             },
         ],
+    )
+
+    simulated_encoder = Node(
+        package='sample_simulator',
+        executable='simulated_encoder',
+        name='simulated_encoder',
+        output='screen',
+        parameters=[
+            wheel_config,
+            {
+                'use_sim_time': LaunchConfiguration('use_sim_time'),
+            },
+        ],
+    )
+
+    twist_mux = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            osp.join(
+                get_package_share_directory("sample_launchers"),
+                "launch",
+                "twist_mux.launch.py",
+            ),
+        ),
+        launch_arguments={
+            "apply_rear_caster_correction": LaunchConfiguration(
+                "apply_rear_caster_correction"
+            ),
+            "use_sim_time": LaunchConfiguration("use_sim_time"),
+            "use_rviz": "false",
+            "use_runtime_monitor": "false",
+        }.items(),
     )
 
     return LaunchDescription([
@@ -134,4 +189,6 @@ def generate_launch_description():
         set_use_sim_time,
         traffic_light_controller,
         rear_caster_lag,
+        simulated_encoder,
+        twist_mux,
     ])

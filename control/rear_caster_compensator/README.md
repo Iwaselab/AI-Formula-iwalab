@@ -54,3 +54,18 @@ When correction is enabled, the mux selects the compensated MPC topic at
 priority 51 over the original MPC topic at priority 50. If the compensator
 stops publishing, the compensated input expires after 0.3 seconds and the mux
 falls back to the original MPC command.
+
+The Gazebo launch starts a simulated encoder bridge from wheel joint velocities
+to the `0x711` CAN layout and routes the vehicle through `twist_mux`. Compare
+shadow and active behavior with:
+
+```bash
+ros2 launch sample_simulator gazebo_simulator.launch.py \
+  apply_rear_caster_correction:=false
+ros2 launch sample_simulator gazebo_simulator.launch.py \
+  apply_rear_caster_correction:=true
+```
+
+Run one launch at a time and publish MPC commands to
+`/aiformula_control/extremum_seeking_mpc/cmd_vel`. The active correction option
+is for simulation experiments; it does not change the hardware config default.

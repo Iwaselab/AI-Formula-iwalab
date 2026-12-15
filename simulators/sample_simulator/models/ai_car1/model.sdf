@@ -437,7 +437,7 @@
 
       <ros>
         <!-- <namespace>/tb3</namespace> -->
-        <remapping>cmd_vel:=/aiformula_control/extremum_seeking_mpc/cmd_vel</remapping>
+        <remapping>cmd_vel:=/aiformula_control/twist_mux/cmd_vel</remapping>
         <remapping>odom:=/aiformula_sensing/gyro_odometry_publisher/odom</remapping>
       </ros>
 

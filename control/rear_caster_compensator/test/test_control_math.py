@@ -18,10 +18,12 @@ import pytest
 
 from vehicle_kinematics.rear_caster import caster_target_angle
 from rear_caster_compensator.control_math import (
+    apply_deadband,
     caster_yaw_rate_correction,
     command_speed_allows_correction,
     decode_wheel_rpm,
     limit_value,
+    low_pass_filter,
     rate_limit,
     speed_scaled_gain,
     update_applied_correction,
@@ -111,3 +113,27 @@ def test_command_gap_resets_correction_and_restarts_slew_limit_from_zero():
     assert update_applied_correction(
         0.04, 0.05, 0.1, 0.2, 0.3, True
     ) == pytest.approx(0.05)
+
+
+def test_reverse_command_is_rejected():
+    assert not command_speed_allows_correction(-0.5, 0.1)
+    assert command_speed_allows_correction(0.1, 0.1)
+
+
+def test_deadband_suppresses_small_errors_continuously():
+    assert apply_deadband(0.01, 0.02) == 0.0
+    assert apply_deadband(-0.02, 0.02) == 0.0
+    assert apply_deadband(0.05, 0.02) == pytest.approx(0.03)
+    assert apply_deadband(-0.05, 0.02) == pytest.approx(-0.03)
+    assert caster_yaw_rate_correction(
+        0.015, 0.2, 0.05, deadband=0.02
+    ) == 0.0
+    assert caster_yaw_rate_correction(
+        0.07, 0.2, 0.05, deadband=0.02
+    ) == pytest.approx(-0.01)
+
+
+def test_low_pass_filter_smooths_when_enabled_and_passes_through_when_zero():
+    assert low_pass_filter(1.0, 2.0, 0.1, 0.0) == pytest.approx(2.0)
+    filtered = low_pass_filter(0.0, 1.0, 0.1, 0.1)
+    assert filtered == pytest.approx(1.0 - math.exp(-1.0))
