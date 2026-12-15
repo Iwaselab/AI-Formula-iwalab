@@ -29,11 +29,82 @@ def generate_launch_description():
             default_value="false",
             description="If true, run the GUI for diagnostics",
         ),
+        DeclareLaunchArgument(
+            "apply_rear_caster_correction",
+            default_value="false",
+            description=(
+                "Apply rear-caster correction; intended for simulation tests"
+            ),
+        ),
+        DeclareLaunchArgument(
+            "use_sim_time",
+            default_value="false",
+            description="Use simulation (Gazebo) clock if true",
+        ),
     )
 
     ROS_PARAM_CONFIG = (
         osp.join(LAUNCHERS_DIR, "config", "twist_mux.yaml"),
     )
+    wheel_config = osp.join(
+        get_package_share_directory("sample_vehicle"),
+        "config",
+        "wheel.yaml",
+    )
+    compensator_param_config = osp.join(
+        get_package_share_directory("rear_caster_compensator"),
+        "config",
+        "rear_caster_compensator.yaml",
+    )
+    rear_caster_compensator = Node(
+        package="rear_caster_compensator",
+        executable="rear_caster_compensator",
+        name="rear_caster_compensator",
+        namespace="/aiformula_control",
+        output="screen",
+        parameters=[
+            wheel_config,
+            compensator_param_config,
+            {
+                "apply_correction": LaunchConfiguration(
+                    "apply_rear_caster_correction"
+                ),
+                "use_sim_time": LaunchConfiguration("use_sim_time"),
+            },
+        ],
+        remappings=[
+            (
+                "sub_mpc_cmd_vel",
+                TOPIC_NAMES["control"]["speed_command"]["mpc"],
+            ),
+            (
+                "pub_compensated_cmd_vel",
+                TOPIC_NAMES["control"]["speed_command"]["mpc_compensated"],
+            ),
+            ("sub_rear_yaw", TOPIC_NAMES["sensing"]["rear_potentiometer"]),
+            ("sub_can", TOPIC_NAMES["sensing"]["input_can_data"]),
+            (
+                "pub_status",
+                TOPIC_NAMES["control"]["debug"]["rear_caster_compensator"],
+            ),
+        ],
+    )
+    speed_topics = TOPIC_NAMES["control"]["speed_command"]
+    twist_mux_topics = {
+        "topics.handle_controller.topic": (
+            speed_topics["handle_controller"]["normal"]
+        ),
+        "topics.gamepad.topic": speed_topics["gamepad"],
+        "topics.mpc.topic": speed_topics["mpc"],
+        "topics.controller_test.topic": speed_topics["controller_test"],
+        "topics.mpc_compensated.topic": speed_topics["mpc_compensated"],
+        "topics.handle_controller_coasting.topic": (
+            speed_topics["handle_controller"]["coasting"]
+        ),
+        "locks.gamepad.topic": (
+            TOPIC_NAMES["control"]["twist_mux_lock"]["gamepad"]
+        ),
+    }
     twist_mux = Node(
         package=PACKAGE_NAME,
         executable="twist_mux",
@@ -41,18 +112,21 @@ def generate_launch_description():
         namespace="/aiformula_control",
         output="screen",
         emulate_tty=True,
-        arguments=["--ros-args", "--log-level", LaunchConfiguration('log_level')],
-        parameters=[*ROS_PARAM_CONFIG,
-                    {
-                        "topics.handle_controller.topic": TOPIC_NAMES["control"]["speed_command"]["handle_controller"]["normal"],
-                        "topics.gamepad.topic": TOPIC_NAMES["control"]["speed_command"]["gamepad"],
-                        "topics.mpc.topic": TOPIC_NAMES["control"]["speed_command"]["mpc"],
-                        "topics.controller_test.topic": TOPIC_NAMES["control"]["speed_command"]["controller_test"],
-                        "topics.handle_controller_coasting.topic": TOPIC_NAMES["control"]["speed_command"]["handle_controller"]["coasting"],
-                        "locks.gamepad.topic": TOPIC_NAMES["control"]["twist_mux_lock"]["gamepad"],
-                    }],
+        arguments=[
+            "--ros-args",
+            "--log-level",
+            LaunchConfiguration('log_level'),
+        ],
+        parameters=[
+            *ROS_PARAM_CONFIG,
+            twist_mux_topics,
+            {"use_sim_time": LaunchConfiguration("use_sim_time")},
+        ],
         remappings=[
-            ("cmd_vel_out", TOPIC_NAMES["control"]["speed_command"]["multiplexed"]),
+            (
+                "cmd_vel_out",
+                TOPIC_NAMES["control"]["speed_command"]["multiplexed"],
+            ),
         ],
     )
     twist_marker = Node(
@@ -87,6 +161,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         *launch_args,
+        rear_caster_compensator,
         twist_mux,
         twist_marker,
         rviz2,
