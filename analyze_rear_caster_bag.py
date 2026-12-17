@@ -388,6 +388,13 @@ def build_rows(
             'actual_yaw_rate_rad_s': (
                 measured_yaw_rate if measured_yaw_rate is not None else math.nan
             ),
+            # Against the uncompensated MPC command, unlike the mux deficit.
+            'mpc_tracking_error_rad_s': (
+                mpc_yaw_rate - measured_yaw_rate
+                if measured_yaw_rate is not None
+                and mpc_linear_velocity >= min_speed
+                else math.nan
+            ),
             'yaw_rate_deficit_rad_s': yaw_deficit,
             'gamepad_yaw_rate_cmd_rad_s': (
                 gamepad_command[1] if gamepad_command is not None else math.nan
@@ -469,6 +476,12 @@ def write_plot(path: Path, rows: Sequence[dict], lag_rows: Sequence[dict]) -> bo
     )
     axes[1].plot(
         times,
+        [row['mpc_yaw_rate_cmd_rad_s'] for row in rows],
+        label='MPC command (target)',
+        linestyle='--',
+    )
+    axes[1].plot(
+        times,
         [row['actual_yaw_rate_rad_s'] for row in rows],
         label='odometry actual',
     )
@@ -477,6 +490,11 @@ def write_plot(path: Path, rows: Sequence[dict], lag_rows: Sequence[dict]) -> bo
         [row['yaw_rate_deficit_rad_s'] for row in rows],
         label='signed yaw-rate deficit',
         alpha=0.8,
+    )
+    axes[1].plot(
+        times,
+        [row['mpc_tracking_error_rad_s'] for row in rows],
+        label='MPC command - actual',
     )
     axes[1].set_ylabel('yaw rate [rad/s]')
     axes[1].legend()
@@ -536,6 +554,13 @@ def build_status_rows(
                 'sensors_ready': values[10],
             }
         )
+        if len(values) >= 15:
+            rows[-1].update({
+                'yaw_rate_reference_rad_s': values[11],
+                'gyro_yaw_rate_rad_s': values[12],
+                'integral_rad_s': values[13],
+                'override': values[14],
+            })
     return rows
 
 
@@ -549,7 +574,20 @@ def write_status_plot(path: Path, status_rows: Sequence[dict]) -> bool:
         return False
 
     times = [row['time_s'] for row in status_rows]
-    figure, axes = plt.subplots(4, 1, figsize=(12, 12), constrained_layout=True)
+    has_pi = 'integral_rad_s' in status_rows[0]
+    count = 5 if has_pi else 4
+    figure, axes = plt.subplots(
+        count, 1, figsize=(12, 3 * count), constrained_layout=True
+    )
+    if has_pi:
+        for key in (
+            'yaw_rate_reference_rad_s', 'gyro_yaw_rate_rad_s',
+            'integral_rad_s', 'override',
+        ):
+            axes[4].plot(times, [row[key] for row in status_rows], label=key)
+        axes[4].set_xlabel('time [s]')
+        axes[4].legend()
+        axes[4].grid(True)
 
     axes[0].plot(
         times,
@@ -659,6 +697,11 @@ def analyze(args: argparse.Namespace) -> None:
         key=lambda row: row['pearson_r'],
         default=None,
     )
+    tracking = [
+        row['mpc_tracking_error_rad_s'] for row in rows
+        if math.isfinite(row['mpc_tracking_error_rad_s'])
+        and abs(row['mpc_yaw_rate_cmd_rad_s']) >= args.min_yaw_rate
+    ]
     output_dir = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     write_csv(output_dir / 'rear_caster_timeseries.csv', rows)
@@ -678,6 +721,13 @@ def analyze(args: argparse.Namespace) -> None:
         'minimum_command_yaw_rate_rad_s': args.min_yaw_rate,
         'total_command_samples': len(rows),
         'valid_turn_samples': len(active_rows),
+        'mpc_tracking_rmse_rad_s': (
+            math.sqrt(sum(e * e for e in tracking) / len(tracking))
+            if tracking else None
+        ),
+        'mpc_tracking_mean_error_rad_s': (
+            sum(tracking) / len(tracking) if tracking else None
+        ),
         'mean_absolute_caster_angle_error_deg': (
             math.degrees(sum(abs_angle_errors) / len(abs_angle_errors))
             if abs_angle_errors else None
@@ -733,6 +783,11 @@ def analyze(args: argparse.Namespace) -> None:
         f"{summary['best_nonnegative_lag_s']} s, "
         f"r={summary['best_lag_pearson_r']}, "
         f"n={summary['best_lag_sample_count']}"
+    )
+    print(
+        'MPC yaw-rate tracking RMSE / mean error [rad/s]: '
+        f"{summary['mpc_tracking_rmse_rad_s']} / "
+        f"{summary['mpc_tracking_mean_error_rad_s']}"
     )
     print(f'Output directory: {output_dir}')
 

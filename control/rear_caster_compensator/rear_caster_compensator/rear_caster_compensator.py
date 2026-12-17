@@ -21,10 +21,11 @@ from typing import Optional
 import rclpy
 from can_msgs.msg import Frame
 from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from std_msgs.msg import Float32, Float32MultiArray
+from std_msgs.msg import Bool, Float32, Float32MultiArray
 from vehicle_kinematics.rear_caster import caster_target_angle
 
 from .control_math import (
@@ -36,10 +37,12 @@ from .control_math import (
     speed_scaled_gain,
     update_applied_correction,
     wheel_rpm_to_motion,
+    yaw_rate_pi_step,
 )
 
 
 ENCODER_CAN_ID = 0x711
+FEEDBACK_MODES = ('yaw_rate', 'caster_angle')
 
 
 class RearCasterCompensator(Node):
@@ -64,8 +67,27 @@ class RearCasterCompensator(Node):
         self._last_applied_correction = 0.0
         self._last_status_log_time = self.get_clock().now()
         self._warned_bad_encoder = False
+        self._yaw_rate: Optional[float] = None
+        self._yaw_rate_time = None
+        self._yaw_rate_integral = 0.0
+        self._yaw_rate_reference: Optional[float] = None
+        self._override_time = None
+        self._gamepad_locked = False
 
         command_queue_size = 10
+        self._odom_sub = self.create_subscription(
+            Odometry, 'sub_odom', self._on_odometry, qos_profile_sensor_data
+        )
+        # Commands with a higher twist_mux priority than the MPC.
+        self._override_subs = [
+            self.create_subscription(
+                Twist, name, self._on_override, command_queue_size
+            )
+            for name in ('sub_gamepad_cmd_vel', 'sub_handle_cmd_vel')
+        ]
+        self._lock_sub = self.create_subscription(
+            Bool, 'sub_gamepad_lock', self._on_gamepad_lock, command_queue_size
+        )
         self._command_sub = self.create_subscription(
             Twist, 'sub_mpc_cmd_vel', self._on_command, command_queue_size
         )
@@ -94,6 +116,11 @@ class RearCasterCompensator(Node):
 
     def _declare_parameters(self) -> None:
         self.declare_parameter('apply_correction', False)
+        self.declare_parameter('feedback_mode', 'yaw_rate')
+        self.declare_parameter('yaw_rate_kp', 0.3)
+        self.declare_parameter('yaw_rate_ki', 0.5)
+        self.declare_parameter('max_integral_correction', 0.2)
+        self.declare_parameter('yaw_rate_reference_time_constant', 0.3)
         self.declare_parameter('wheel.diameter', 0.254)
         self.declare_parameter('wheel.tread', 0.60)
         self.declare_parameter('wheel.gear_ratio', 1.0)
@@ -115,6 +142,11 @@ class RearCasterCompensator(Node):
     def _current_parameter_dict(self) -> dict:
         names = (
             'apply_correction',
+            'feedback_mode',
+            'yaw_rate_kp',
+            'yaw_rate_ki',
+            'max_integral_correction',
+            'yaw_rate_reference_time_constant',
             'wheel.diameter',
             'wheel.tread',
             'wheel.gear_ratio',
@@ -188,6 +220,25 @@ class RearCasterCompensator(Node):
         ):
             raise ValueError('invalid compensator threshold or gain')
 
+        feedback_mode = str(values['feedback_mode'])
+        if feedback_mode not in FEEDBACK_MODES:
+            raise ValueError(f'feedback_mode must be one of {FEEDBACK_MODES}')
+        pi_names = (
+            'yaw_rate_kp',
+            'yaw_rate_ki',
+            'max_integral_correction',
+            'yaw_rate_reference_time_constant',
+        )
+        pi_values = [float(values[name]) for name in pi_names]
+        if not all(math.isfinite(v) and v >= 0.0 for v in pi_values):
+            raise ValueError('yaw-rate PI parameters must be non-negative')
+        (
+            self._yaw_rate_kp,
+            self._yaw_rate_ki,
+            self._max_integral_correction,
+            self._yaw_rate_reference_time_constant,
+        ) = pi_values
+        self._feedback_mode = feedback_mode
         self._apply_correction = bool(values['apply_correction'])
         self._wheel_diameter = wheel_diameter
         self._wheel_track = wheel_track
@@ -220,7 +271,66 @@ class RearCasterCompensator(Node):
             self._apply_parameter_values(candidate)
         except (TypeError, ValueError) as error:
             return SetParametersResult(successful=False, reason=str(error))
+        self._reset_yaw_rate_controller()
         return SetParametersResult(successful=True)
+
+    def _on_odometry(self, message: Odometry) -> None:
+        yaw_rate = float(message.twist.twist.angular.z)
+        if math.isfinite(yaw_rate):
+            self._yaw_rate = yaw_rate
+            self._yaw_rate_time = self.get_clock().now()
+
+    def _on_override(self, _: Twist) -> None:
+        self._override_time = self.get_clock().now()
+        self._reset_yaw_rate_controller()
+
+    def _on_gamepad_lock(self, message: Bool) -> None:
+        self._gamepad_locked = bool(message.data)
+        if self._gamepad_locked:
+            self._reset_yaw_rate_controller()
+
+    def _is_overridden(self) -> bool:
+        if self._gamepad_locked:
+            return True
+        if self._override_time is None:
+            return False
+        age = (self.get_clock().now() - self._override_time).nanoseconds / 1e9
+        # Same as the gamepad / handle timeout in twist_mux.yaml.
+        return age <= 0.3
+
+    def _reset_yaw_rate_controller(self) -> None:
+        self._yaw_rate_integral = 0.0
+        self._yaw_rate_reference = None
+        self._last_applied_correction = 0.0
+
+    def _yaw_rate_feedback(self, command: float, dt: float):
+        """Return (candidate, applied) correction from the gyro yaw rate."""
+        # A first-order reference model absorbs the vehicle response delay.
+        if self._yaw_rate_reference is None:
+            self._yaw_rate_reference = command
+        elif dt > 0.0:
+            # low_pass_filter returns the raw value when dt is zero.
+            self._yaw_rate_reference = low_pass_filter(
+                self._yaw_rate_reference,
+                command,
+                dt,
+                self._yaw_rate_reference_time_constant,
+            )
+        # In shadow mode the loop is open, so do not accumulate the integral.
+        active = self._apply_correction
+        target, applied, self._yaw_rate_integral = yaw_rate_pi_step(
+            self._yaw_rate_reference,
+            self._yaw_rate,
+            self._yaw_rate_integral,
+            self._last_applied_correction,
+            self._yaw_rate_kp,
+            self._yaw_rate_ki if active else 0.0,
+            self._max_integral_correction,
+            self._max_yaw_rate_correction,
+            self._max_correction_slew_rate,
+            dt,
+        )
+        return target, applied if active else 0.0
 
     def _on_rear_yaw(self, message: Float32) -> None:
         raw_yaw = float(message.data)
@@ -347,53 +457,71 @@ class RearCasterCompensator(Node):
             rear_yaw_ready and command_curvature is not None
         )
         sensor_ready = rear_yaw_ready and wheel_rpm_ready
-        current_gain = (
-            speed_scaled_gain(
-                self._angle_error_gain_at_reference_speed,
-                linear_velocity,
-                self._gain_reference_speed,
+        if self._feedback_mode == 'yaw_rate':
+            # The rear caster angle is only monitored in this mode.
+            correction_inputs_ready = (
+                self._is_fresh(self._yaw_rate_time)
+                and command_curvature is not None
+                and math.isfinite(yaw_rate)
+                and not self._is_overridden()
             )
-            if command_curvature is not None
-            else 0.0
-        )
-        proposed_correction = (
-            caster_yaw_rate_correction(
-                angle_error,
-                current_gain,
-                self._max_yaw_rate_correction,
-                deadband=self._angle_error_deadband,
+            # dt == 0 is not a gap: sim time can repeat between commands.
+            gap = dt < 0.0 or dt >= self._command_gap_reset_timeout
+            if gap or not (correction_inputs_ready and command_speed_valid):
+                self._reset_yaw_rate_controller()
+            proposed_correction, applied_correction = 0.0, 0.0
+            if correction_inputs_ready and command_speed_valid:
+                proposed_correction, applied_correction = (
+                    self._yaw_rate_feedback(yaw_rate, 0.0 if gap else dt)
+                )
+        else:
+            current_gain = (
+                speed_scaled_gain(
+                    self._angle_error_gain_at_reference_speed,
+                    linear_velocity,
+                    self._gain_reference_speed,
+                )
+                if command_curvature is not None
+                else 0.0
             )
-            if (
-                correction_inputs_ready
-                and command_speed_valid
-                and math.isfinite(angle_error)
+            proposed_correction = (
+                caster_yaw_rate_correction(
+                    angle_error,
+                    current_gain,
+                    self._max_yaw_rate_correction,
+                    deadband=self._angle_error_deadband,
+                )
+                if (
+                    correction_inputs_ready
+                    and command_speed_valid
+                    and math.isfinite(angle_error)
+                )
+                else 0.0
             )
-            else 0.0
-        )
-        correction_target = (
-            proposed_correction
-            if (
-                self._apply_correction
-                and correction_inputs_ready
-                and command_speed_valid
+            correction_target = (
+                proposed_correction
+                if (
+                    self._apply_correction
+                    and correction_inputs_ready
+                    and command_speed_valid
+                )
+                else 0.0
             )
-            else 0.0
-        )
-        applied_correction = update_applied_correction(
-            self._last_applied_correction,
-            correction_target,
-            self._max_correction_slew_rate,
-            dt,
-            self._command_gap_reset_timeout,
-            command_speed_valid,
-        )
+            applied_correction = update_applied_correction(
+                self._last_applied_correction,
+                correction_target,
+                self._max_correction_slew_rate,
+                dt,
+                self._command_gap_reset_timeout,
+                command_speed_valid,
+            )
         self._last_applied_correction = applied_correction
 
         output = copy.deepcopy(message)
         output.angular.z = yaw_rate + applied_correction
         if not math.isfinite(linear_velocity) or not math.isfinite(yaw_rate):
             output = Twist()
-            self._last_applied_correction = 0.0
+            self._reset_yaw_rate_controller()
             applied_correction = 0.0
             self.get_logger().error(
                 'Received non-finite MPC Twist; publishing zero'
@@ -449,6 +577,14 @@ class RearCasterCompensator(Node):
             ),
             1.0 if motion_valid else 0.0,
             1.0 if sensor_ready else 0.0,
+            (
+                self._yaw_rate_reference
+                if self._yaw_rate_reference is not None
+                else math.nan
+            ),
+            self._yaw_rate if self._yaw_rate is not None else math.nan,
+            self._yaw_rate_integral,
+            1.0 if self._is_overridden() else 0.0,
         ]
         self._status_pub.publish(message)
 

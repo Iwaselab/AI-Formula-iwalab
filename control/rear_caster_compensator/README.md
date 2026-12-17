@@ -74,3 +74,16 @@ ros2 launch sample_simulator gazebo_simulator.launch.py \
 Run one launch at a time and publish MPC commands to
 `/aiformula_control/extremum_seeking_mpc/cmd_vel`. The active correction option
 is for simulation experiments; it does not change the hardware config default.
+
+## Yaw-rate feedback (`feedback_mode: yaw_rate`, default)
+
+This mode replaces the caster-angle feedback described above. The correction is
+`Kp*e + Ki*integral(e)`, where `e` is the low-pass filtered MPC yaw rate minus
+the gyro odometry yaw rate. The rear caster angle is only monitored.
+
+The integral is limited by `max_integral_correction` and held at the output
+limits. It is reset on stop, command gap, stale odometry, gamepad or handle
+override, and parameter changes. It stays zero in shadow mode.
+
+Status fields 12-15: filtered yaw-rate reference, gyro yaw rate, integral term,
+override flag.

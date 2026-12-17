@@ -183,3 +183,35 @@ def rate_limit(
         raise ValueError('maximum_rate and dt cannot be negative')
     maximum_step = maximum_rate * dt
     return current + limit_value(target - current, maximum_step)
+
+
+def yaw_rate_pi_step(
+    reference: float,
+    measured: float,
+    integral: float,
+    current: float,
+    kp: float,
+    ki: float,
+    maximum_integral: float,
+    maximum_correction: float,
+    maximum_rate: float,
+    dt: float,
+) -> Tuple[float, float, float]:
+    """
+    Run one yaw-rate PI step with output limits and anti-windup.
+
+    Return (limited correction before slew, applied correction, integral).
+    The integral is stored in correction units [rad/s].
+    """
+    if min(kp, ki, maximum_integral, maximum_correction) < 0.0:
+        raise ValueError('PI gains and limits cannot be negative')
+    error = reference - measured
+    proportional = kp * error
+    candidate = limit_value(integral + ki * error * dt, maximum_integral)
+    unsaturated = proportional + candidate
+    target = limit_value(unsaturated, maximum_correction)
+    applied = rate_limit(current, target, maximum_rate, dt)
+    # Do not integrate further into the amplitude or slew limit.
+    if (unsaturated - applied) * error > 0.0 and abs(candidate) > abs(integral):
+        return target, applied, integral
+    return target, applied, candidate

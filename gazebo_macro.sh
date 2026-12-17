@@ -111,7 +111,7 @@ tmux send-keys -t $SESSION:12 "cd ~/workspace/ros2_ws_git" C-m
 tmux send-keys -t $SESSION:12 "source /opt/ros/foxy/setup.bash" C-m
 tmux send-keys -t $SESSION:12 "source install/setup.bash" C-m
 tmux send-keys -t $SESSION:12 "cd ~/workspace/ros2_ws_git/src/AI-Formula-iwalab" C-m
-tmux send-keys -t $SESSION:12 "sleep 30 && bash ~/workspace/ros2_ws_git/record_aiformula_tdu_mcap.sh test_true6" C-m
+tmux send-keys -t $SESSION:12 "sleep 30 && bash ~/workspace/ros2_ws_git/record_aiformula_tdu_mcap.sh test_false" C-m
 
 # # 12つ目のウィンドウ: rear_potentiometer_logger
 # tmux new-window -t $SESSION

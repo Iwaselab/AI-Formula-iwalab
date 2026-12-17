@@ -83,6 +83,19 @@ def generate_launch_description():
             ),
             ("sub_rear_yaw", TOPIC_NAMES["sensing"]["rear_potentiometer"]),
             ("sub_can", TOPIC_NAMES["sensing"]["input_can_data"]),
+            ("sub_odom", TOPIC_NAMES["sensing"]["odometry"]["gyro"]),
+            (
+                "sub_gamepad_cmd_vel",
+                TOPIC_NAMES["control"]["speed_command"]["gamepad"],
+            ),
+            (
+                "sub_handle_cmd_vel",
+                TOPIC_NAMES["control"]["speed_command"]["handle_controller"]["normal"],
+            ),
+            (
+                "sub_gamepad_lock",
+                TOPIC_NAMES["control"]["twist_mux_lock"]["gamepad"],
+            ),
             (
                 "pub_status",
                 TOPIC_NAMES["control"]["debug"]["rear_caster_compensator"],

@@ -29,6 +29,7 @@ from rear_caster_compensator.control_math import (
     speed_scaled_gain,
     update_applied_correction,
     wheel_rpm_to_motion,
+    yaw_rate_pi_step,
 )
 
 
@@ -140,3 +141,27 @@ def test_low_pass_filter_smooths_when_enabled_and_passes_through_when_zero():
     assert low_pass_filter(1.0, 2.0, 0.1, 0.0) == pytest.approx(2.0)
     filtered = low_pass_filter(0.0, 1.0, 0.1, 0.1)
     assert filtered == pytest.approx(1.0 - math.exp(-1.0))
+
+
+def test_yaw_rate_pi_removes_steady_state_error_with_delay_and_lag():
+    dt, reference, measured, integral, applied = 0.05, 0.3, 0.0, 0.0, 0.0
+    delayed = [reference] * 4  # 0.2 s transport delay
+    for _ in range(600):
+        _, applied, integral = yaw_rate_pi_step(
+            reference, measured, integral, applied,
+            0.3, 0.5, 0.2, 0.3, 1.0, dt,
+        )
+        delayed.append(reference + applied)
+        # The vehicle turns at only 80 % of the command, with a 0.3 s lag.
+        measured = low_pass_filter(measured, 0.8 * delayed.pop(0), dt, 0.3)
+    assert measured == pytest.approx(reference, abs=0.002)
+
+
+def test_yaw_rate_pi_does_not_wind_up_when_saturated():
+    integral, applied = 0.0, 0.0
+    for _ in range(200):
+        _, applied, integral = yaw_rate_pi_step(
+            1.0, 0.0, integral, applied, 0.3, 0.5, 0.2, 0.3, 1.0, 0.05,
+        )
+    assert applied == pytest.approx(0.3)
+    assert integral <= 0.05
