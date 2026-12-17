@@ -6,7 +6,9 @@ Run in a sourced ROS 2 workspace:
 
 The script writes a time-series CSV, a JSON summary, lag-correlation CSV, and
 an optional PNG plot into the output directory. A positive yaw-rate deficit
-means the measured yaw rate is short of the command in the commanded direction.
+means the measured yaw rate is short of the mux command in the commanded
+direction. The target caster angle is calculated from the uncompensated MPC
+Twist so the correction does not change its own reference.
 """
 
 import argparse
@@ -24,18 +26,19 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from sample_simulator.rear_caster_model import caster_target_angle
 
 
+MPC_TOPIC = '/aiformula_control/extremum_seeking_mpc/cmd_vel'
 MUX_TOPIC = '/aiformula_control/twist_mux/cmd_vel'
 ODOM_TOPIC = '/aiformula_sensing/gyro_odometry_publisher/odom'
 REAR_YAW_TOPIC = '/aiformula_sensing/rear_potentiometer/yaw'
 RAW_REAR_YAW_TOPIC = '/aiformula_sensing/rear_potentiometer/yaw'
 COMPENSATOR_STATUS_TOPIC = '/aiformula_control/rear_caster_compensator/status'
 OPTIONAL_TOPICS = {
-    '/aiformula_control/extremum_seeking_mpc/cmd_vel': 'twist',
     '/aiformula_control/gamepad/cmd_vel': 'twist',
     RAW_REAR_YAW_TOPIC: 'yaw',
     COMPENSATOR_STATUS_TOPIC: 'float_array',
 }
 REQUIRED_TOPICS = {
+    MPC_TOPIC: 'twist',
     MUX_TOPIC: 'twist',
     ODOM_TOPIC: 'odometry',
     REAR_YAW_TOPIC: 'yaw',
@@ -121,7 +124,7 @@ def _decode_topic_value(kind: str, message) -> object:
 
 
 def read_bag(bag_path: Path, storage_id: str) -> Dict[str, List[Sample]]:
-    """Read only the command, rear-angle, and odometry topics needed."""
+    """Read MPC/mux commands, rear angle, and odometry topics."""
     try:
         import rosbag2_py
     except ModuleNotFoundError:
@@ -305,22 +308,34 @@ def build_rows(
     min_speed: float,
     min_yaw_rate: float,
 ) -> List[dict]:
-    """Align the selected command, caster angle, and measured yaw rate."""
+    """Align MPC reference, mux output, caster angle, and measured yaw rate."""
     command_samples = samples[MUX_TOPIC]
     if len(command_samples) < 2:
         raise ValueError(f'Not enough messages on {MUX_TOPIC}')
+    mpc_samples = samples[MPC_TOPIC]
+    if len(mpc_samples) < 2:
+        raise ValueError(f'Not enough messages on {MPC_TOPIC}')
 
     start_time = command_samples[0][0]
     rows = []
-    for timestamp, command in command_samples:
-        linear_velocity, commanded_yaw_rate = command
-        curvature = (
-            commanded_yaw_rate / linear_velocity
-            if abs(linear_velocity) >= min_speed
-            else math.nan
+    for timestamp, mux_command in command_samples:
+        mux_linear_velocity, mux_yaw_rate = mux_command
+        mpc_command = interpolate(mpc_samples, timestamp, max_gap)
+        mpc_linear_velocity, mpc_yaw_rate = (
+            mpc_command if mpc_command is not None else (math.nan, math.nan)
         )
+        curvature = math.nan
+        if (
+            math.isfinite(mpc_linear_velocity)
+            and math.isfinite(mpc_yaw_rate)
+            and mpc_linear_velocity > 0.0
+            and mpc_linear_velocity >= min_speed
+        ):
+            candidate_curvature = mpc_yaw_rate / mpc_linear_velocity
+            if math.isfinite(candidate_curvature):
+                curvature = candidate_curvature
         target_angle = (
-            # The model output already matches the measured pot yaw polarity.
+            # The MPC input is pre-correction; model polarity matches pot yaw.
             caster_target_angle(
                 curvature,
                 wheelbase=wheelbase,
@@ -336,11 +351,6 @@ def build_rows(
         raw_yaw = interpolate(
             samples.get(RAW_REAR_YAW_TOPIC, []), timestamp, max_gap
         )
-        mpc_command = interpolate(
-            samples.get('/aiformula_control/extremum_seeking_mpc/cmd_vel', []),
-            timestamp,
-            max_gap,
-        )
         gamepad_command = interpolate(
             samples.get('/aiformula_control/gamepad/cmd_vel', []),
             timestamp,
@@ -353,23 +363,25 @@ def build_rows(
             else math.nan
         )
         moving_turn = (
-            abs(linear_velocity) >= min_speed
-            and abs(commanded_yaw_rate) >= min_yaw_rate
+            abs(mux_linear_velocity) >= min_speed
+            and abs(mux_yaw_rate) >= min_yaw_rate
             and measured_yaw_rate is not None
         )
         yaw_deficit = (
-            math.copysign(1.0, commanded_yaw_rate)
-            * (commanded_yaw_rate - measured_yaw_rate)
+            math.copysign(1.0, mux_yaw_rate)
+            * (mux_yaw_rate - measured_yaw_rate)
             if moving_turn
             else math.nan
         )
 
         rows.append({
             'time_s': timestamp - start_time,
-            'mux_linear_mps': linear_velocity,
-            'mux_yaw_rate_cmd_rad_s': commanded_yaw_rate,
-            'command_curvature_inv_m': curvature,
+            'mpc_linear_mps': mpc_linear_velocity,
+            'mpc_yaw_rate_cmd_rad_s': mpc_yaw_rate,
+            'mpc_reference_curvature_inv_m': curvature,
             'caster_target_yaw_rad': target_angle,
+            'mux_linear_mps': mux_linear_velocity,
+            'mux_yaw_rate_cmd_rad_s': mux_yaw_rate,
             'rear_yaw_lpf_rad': measured_yaw if measured_yaw is not None else math.nan,
             'rear_yaw_raw_rad': raw_yaw if raw_yaw is not None else math.nan,
             'caster_angle_error_rad': angle_error,
@@ -377,9 +389,6 @@ def build_rows(
                 measured_yaw_rate if measured_yaw_rate is not None else math.nan
             ),
             'yaw_rate_deficit_rad_s': yaw_deficit,
-            'mpc_yaw_rate_cmd_rad_s': (
-                mpc_command[1] if mpc_command is not None else math.nan
-            ),
             'gamepad_yaw_rate_cmd_rad_s': (
                 gamepad_command[1] if gamepad_command is not None else math.nan
             ),
@@ -442,7 +451,7 @@ def write_plot(path: Path, rows: Sequence[dict], lag_rows: Sequence[dict]) -> bo
     axes[0].plot(
         times,
         [row['caster_target_yaw_rad'] for row in rows],
-        label='model target',
+        label='pre-correction MPC target',
     )
     axes[0].plot(
         times,
@@ -658,6 +667,7 @@ def analyze(args: argparse.Namespace) -> None:
     summary = {
         'bag': str(args.bag),
         'topic_used_for_command': MUX_TOPIC,
+        'topic_used_for_caster_target': MPC_TOPIC,
         'rear_angle_topic': REAR_YAW_TOPIC,
         'actual_yaw_rate_topic': ODOM_TOPIC,
         'wheelbase_m': args.wheelbase,
@@ -682,8 +692,10 @@ def analyze(args: argparse.Namespace) -> None:
         'best_lag_pearson_r': best_lag['pearson_r'] if best_lag else None,
         'best_lag_sample_count': best_lag['sample_count'] if best_lag else 0,
         'interpretation': (
+            'The caster target is calculated from the uncompensated MPC Twist; '
+            'yaw-rate deficit compares odometry with the twist_mux output. '
             'Positive yaw-rate deficit means the measured yaw rate is smaller '
-            'than the commanded yaw rate in the commanded turn direction. '
+            'than the mux command in the commanded turn direction. '
             'Positive correlation means larger absolute caster-angle error '
             'coincides with larger yaw-rate deficit; it does not establish causality.'
         ),
@@ -728,8 +740,8 @@ def analyze(args: argparse.Namespace) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            'Compare model-predicted rear-caster yaw error with yaw-rate '
-            'tracking in a ROS 2 bag.'
+            'Compare MPC-reference rear-caster yaw error with mux-output '
+            'yaw-rate tracking in a ROS 2 bag.'
         )
     )
     parser.add_argument('bag', type=Path, help='rosbag2 directory')

@@ -2,11 +2,12 @@
 
 This node only processes MPC commands and does not alter gamepad,
 handle-controller, or stop-priority inputs.
-It compares the caster target angle with the measured potentiometer yaw. The
-left and right wheel RPM measurements are converted to vehicle speed and yaw
-rate to estimate the current path curvature. No comparison with commanded RPM
-is used as a correction gate; the encoder data must be fresh and vehicle speed
-must exceed `minimum_speed_for_curvature`.
+It estimates reference curvature from the uncompensated MPC Twist
+(`angular.z / linear.x`) and computes the caster target angle from that
+reference. This keeps the correction from changing its own target through
+measured wheel curvature. The measured rear potentiometer yaw is used for
+feedback. Wheel RPM measurements provide diagnostic speed and curvature only;
+they are not a correction gate.
 The model target uses the Gazebo-joint polarity, which matches the measured
 potentiometer yaw in the real-vehicle bag; the angle error is
 `target yaw - filtered rear yaw`. The simulator publishes the joint angle
@@ -26,17 +27,21 @@ fields are:
 3. angle error [rad]
 4. candidate yaw correction [rad/s]
 5. applied yaw correction [rad/s]
-6. measured forward speed [m/s]
-7. measured path curvature [1/m]
+6. measured forward speed from wheel RPM [m/s]
+7. measured path curvature from wheel RPM [1/m]
 8. left measured RPM
 9. right measured RPM
-10. valid measured motion (1=true)
+10. valid measured motion for diagnostics (1=true)
 11. rear-yaw and RPM freshness (1=true)
+
+Correction readiness depends on a fresh rear-yaw measurement and a valid MPC
+reference. RPM freshness and measured-motion validity are reported for
+diagnostics but do not gate correction.
 
 The rear yaw uses a first-order low-pass filter in this node. To enable bounded
 correction after reviewing shadow data, set `apply_correction: true` in
 `config/rear_caster_compensator.yaml`. The correction gain scales linearly with
-absolute measured speed: `angle_error_gain_at_reference_speed` is 0.2 at
+absolute MPC commanded speed: `angle_error_gain_at_reference_speed` is 0.2 at
 `gain_reference_speed` of 1.5 m/s, preserving the previous gain at that speed.
 The correction cap, slew rate, speed threshold, and sensor timeout are also
 ROS parameters.

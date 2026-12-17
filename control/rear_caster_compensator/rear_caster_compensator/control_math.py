@@ -15,7 +15,7 @@
 """Pure calculations used by the rear-caster compensator."""
 
 import math
-from typing import Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 
 def wheel_rpm_to_motion(
@@ -41,6 +41,24 @@ def wheel_rpm_to_motion(
     linear_velocity = 0.5 * (left_velocity + right_velocity)
     yaw_rate = (right_velocity - left_velocity) / wheel_track
     return linear_velocity, yaw_rate
+
+
+def command_to_curvature(
+    linear_velocity: float,
+    yaw_rate: float,
+    minimum_speed: float,
+) -> Optional[float]:
+    """Estimate reference curvature from a forward MPC Twist command."""
+    if not math.isfinite(minimum_speed) or minimum_speed < 0.0:
+        raise ValueError('minimum_speed must be finite and non-negative')
+    if (
+        not math.isfinite(linear_velocity)
+        or not math.isfinite(yaw_rate)
+        or linear_velocity < minimum_speed
+        or linear_velocity <= 0.0
+    ):
+        return None
+    return yaw_rate / linear_velocity
 
 
 def decode_wheel_rpm(data: Sequence[int]) -> Tuple[int, int]:

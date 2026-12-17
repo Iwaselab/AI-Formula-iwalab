@@ -20,6 +20,7 @@ from vehicle_kinematics.rear_caster import caster_target_angle
 from rear_caster_compensator.control_math import (
     apply_deadband,
     caster_yaw_rate_correction,
+    command_to_curvature,
     command_speed_allows_correction,
     decode_wheel_rpm,
     limit_value,
@@ -61,25 +62,20 @@ def test_correction_clamp_and_slew_limit():
     assert rate_limit(0.0, 0.05, 0.1, 0.2) == pytest.approx(0.02)
 
 
-def test_caster_angle_lag_increases_turn_rate_toward_target():
-    left_rpm = (1.38 / 0.127) * 60.0 / (2.0 * math.pi)
-    right_rpm = (1.62 / 0.127) * 60.0 / (2.0 * math.pi)
-    measured_speed, measured_yaw_rate = wheel_rpm_to_motion(
-        left_rpm,
-        right_rpm,
-        0.254,
-        0.60,
-        1.0,
-    )
+def test_mpc_command_curvature_drives_target_angle_and_correction():
+    command_speed = 1.5
+    command_yaw_rate = 0.4
+    curvature = command_to_curvature(command_speed, command_yaw_rate, 0.1)
     target_angle = caster_target_angle(
-        measured_yaw_rate / measured_speed,
+        curvature,
         0.761,
         0.019,
         math.radians(15.0),
     )
-    gain = speed_scaled_gain(0.2, measured_speed, 1.5)
+    gain = speed_scaled_gain(0.2, command_speed, 1.5)
     correction = caster_yaw_rate_correction(target_angle, gain, 0.05)
 
+    assert curvature == pytest.approx(0.4 / 1.5)
     assert target_angle == pytest.approx(-0.205, abs=1e-3)
     assert gain == pytest.approx(0.2)
     assert correction == pytest.approx(0.041, abs=1e-3)
@@ -89,7 +85,14 @@ def test_caster_angle_lag_increases_turn_rate_toward_target():
     )
 
 
-def test_angle_error_gain_scales_with_absolute_measured_speed():
+def test_command_curvature_is_invalid_at_stop_or_for_nonfinite_commands():
+    assert command_to_curvature(0.05, 0.4, 0.1) is None
+    assert command_to_curvature(0.0, 0.0, 0.0) is None
+    assert command_to_curvature(math.nan, 0.4, 0.1) is None
+    assert command_to_curvature(1.0, math.inf, 0.1) is None
+
+
+def test_angle_error_gain_scales_with_absolute_command_speed():
     assert speed_scaled_gain(0.2, 0.75, 1.5) == pytest.approx(0.1)
     assert speed_scaled_gain(0.2, -0.75, 1.5) == pytest.approx(0.1)
 

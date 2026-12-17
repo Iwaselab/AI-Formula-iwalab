@@ -29,6 +29,7 @@ from vehicle_kinematics.rear_caster import caster_target_angle
 
 from .control_math import (
     caster_yaw_rate_correction,
+    command_to_curvature,
     command_speed_allows_correction,
     decode_wheel_rpm,
     low_pass_filter,
@@ -305,6 +306,11 @@ class RearCasterCompensator(Node):
             linear_velocity,
             self._minimum_command_speed_for_correction,
         )
+        command_curvature = command_to_curvature(
+            linear_velocity,
+            yaw_rate,
+            self._minimum_speed_for_curvature,
+        )
         target_angle = math.nan
         angle_error = math.nan
         measured_speed = math.nan
@@ -327,24 +333,27 @@ class RearCasterCompensator(Node):
                 measured_curvature = measured_yaw_rate / measured_speed
                 motion_valid = math.isfinite(measured_curvature)
 
-        if rear_yaw_ready and motion_valid:
+        if rear_yaw_ready and command_curvature is not None:
             # The model's Gazebo-joint polarity matches the measured pot yaw.
             target_angle = caster_target_angle(
-                measured_curvature,
+                command_curvature,
                 self._wheelbase,
                 self._trail,
                 self._steering_limit,
             )
             angle_error = target_angle - self._rear_yaw
 
+        correction_inputs_ready = (
+            rear_yaw_ready and command_curvature is not None
+        )
         sensor_ready = rear_yaw_ready and wheel_rpm_ready
         current_gain = (
             speed_scaled_gain(
                 self._angle_error_gain_at_reference_speed,
-                measured_speed,
+                linear_velocity,
                 self._gain_reference_speed,
             )
-            if motion_valid
+            if command_curvature is not None
             else 0.0
         )
         proposed_correction = (
@@ -355,8 +364,7 @@ class RearCasterCompensator(Node):
                 deadband=self._angle_error_deadband,
             )
             if (
-                sensor_ready
-                and motion_valid
+                correction_inputs_ready
                 and command_speed_valid
                 and math.isfinite(angle_error)
             )
@@ -366,8 +374,7 @@ class RearCasterCompensator(Node):
             proposed_correction
             if (
                 self._apply_correction
-                and sensor_ready
-                and motion_valid
+                and correction_inputs_ready
                 and command_speed_valid
             )
             else 0.0
@@ -411,6 +418,7 @@ class RearCasterCompensator(Node):
             measured_curvature,
             motion_valid,
             sensor_ready,
+            correction_inputs_ready,
         )
 
     def _publish_status(
@@ -453,6 +461,7 @@ class RearCasterCompensator(Node):
         measured_curvature: float,
         motion_valid: bool,
         sensor_ready: bool,
+        correction_inputs_ready: bool,
     ) -> None:
         now = self.get_clock().now()
         if (now - self._last_status_log_time).nanoseconds < 1_000_000_000:
@@ -468,7 +477,9 @@ class RearCasterCompensator(Node):
             f'candidate_dw={proposed_correction:+.3f} rad/s '
             f'speed={measured_speed:+.3f} m/s '
             f'curvature={measured_curvature:+.3f} 1/m '
-            f'motion_valid={motion_valid} sensors_ready={sensor_ready} '
+            f'motion_valid={motion_valid} '
+            f'sensors_ready={sensor_ready} '
+            f'correction_inputs_ready={correction_inputs_ready} '
             f'active={self._apply_correction}'
         )
 
