@@ -16,7 +16,12 @@ from aiformula_interfaces.msg import ObjectInfo, ObjectInfoMultiArray, Rect, Rec
 from common_python.get_ros_parameter import get_ros_parameter
 from .lane_center_estimator import LaneCenterEstimator
 from .sampling_planner import SamplingPlanner, SamplingPlannerConfig
-from .util import Side, calculate_decelerated_velocity, first_scalar
+from .util import (
+    Side,
+    calculate_decelerated_velocity,
+    calculate_lane_velocity_scale,
+    first_scalar,
+)
 
 
 class State(Enum):
@@ -47,6 +52,7 @@ class ExtremumSeekingMpc(Node):
         self._last_cmd_yaw_rate = 0.0
         self._odom_yaw_rate = 0.0
         self._log_counter = 0
+        self._lane_velocity_scale = 1.0
 
         self.timer = self.create_timer(
             self.control_period,
@@ -76,6 +82,13 @@ class ExtremumSeekingMpc(Node):
         )
         self.deceleration_gain = get("velocity_control.deceleration_gain")
         self.deceleration_dt = get("velocity_control.eval_dt")
+
+        self.lane_slowdown_enable = get("lane_slowdown.enable", bool)
+        self.lane_slowdown_preview_distance = get("lane_slowdown.preview_distance")
+        self.lane_slowdown_start_distance = get("lane_slowdown.start_distance")
+        self.lane_slowdown_full_distance = get("lane_slowdown.full_distance")
+        self.lane_slowdown_min_scale = get("lane_slowdown.min_velocity_scale")
+        self.lane_slowdown_recovery_rate = get("lane_slowdown.recovery_rate")
 
         self.lane_max_point_length = get("lane.max_point_length")
         self.lane_width = get("lane.width")
@@ -112,6 +125,14 @@ class ExtremumSeekingMpc(Node):
             raise ValueError("buffer_size must be positive.")
         if self.yaw_rate_gain < 0.0:
             raise ValueError("yaw_rate_gain must be non-negative.")
+        if self.lane_slowdown_full_distance >= self.lane_slowdown_start_distance:
+            raise ValueError(
+                "lane_slowdown.full_distance must be smaller than start_distance."
+            )
+        if not 0.0 <= self.lane_slowdown_min_scale <= 1.0:
+            raise ValueError("lane_slowdown.min_velocity_scale must be in [0.0, 1.0].")
+        if self.lane_slowdown_recovery_rate <= 0.0:
+            raise ValueError("lane_slowdown.recovery_rate must be positive.")
 
     def init_members(self) -> None:
         self.lane_estimator = LaneCenterEstimator(
@@ -243,6 +264,35 @@ class ExtremumSeekingMpc(Node):
         self._last_velocity_scale = float(scale)
         return self._last_velocity_scale
 
+    def _update_lane_velocity_scale(self, plan) -> Optional[float]:
+        """Update the white-line slowdown scale and return the line distance used.
+
+        Checks the current position (origin) and the predicted path up to
+        preview_distance. Slowing down is immediate; speeding up is rate limited
+        so that noisy or dropped lane detections do not make the speed jump.
+        """
+        if not self.lane_slowdown_enable:
+            self._lane_velocity_scale = 1.0
+            return None
+
+        near = self.planner.arc_lengths <= self.lane_slowdown_preview_distance
+        distance = self.lane_estimator.min_line_distance(
+            np.concatenate(([0.0], plan.x[near])),
+            np.concatenate(([0.0], plan.y[near])),
+        )
+        target = calculate_lane_velocity_scale(
+            distance,
+            start_distance=self.lane_slowdown_start_distance,
+            full_distance=self.lane_slowdown_full_distance,
+            min_scale=self.lane_slowdown_min_scale,
+        )
+        recovered = (
+            self._lane_velocity_scale
+            + self.lane_slowdown_recovery_rate * self.control_period
+        )
+        self._lane_velocity_scale = min(target, recovered)
+        return distance
+
     def publish_cmd_vel(self, vehicle_linear_velocity: float, yaw_rate: float) -> None:
         twist_msg = Twist()
         twist_msg.linear.x = float(vehicle_linear_velocity)
@@ -281,6 +331,7 @@ class ExtremumSeekingMpc(Node):
             with self._lock:
                 objects = list(self._latest_objects)
                 plan = self.planner.plan(self.lane_estimator, objects, self.prev_curvature)
+                line_distance = self._update_lane_velocity_scale(plan)
                 traffic_sign_scale = self._compute_traffic_sign_velocity_scale()
 
             self.prev_curvature = plan.curvature
@@ -292,6 +343,10 @@ class ExtremumSeekingMpc(Node):
                 dt=self.deceleration_dt,
                 deceleration_angle_maximum=self.deceleration_angle_maximum,
                 deceleration_gain=self.deceleration_gain,
+            )
+            # Take the slower of curve and white-line slowdown (no double slowdown).
+            linear_velocity = min(
+                linear_velocity, self.ego_target_velocity * self._lane_velocity_scale
             )
             yaw_rate = linear_velocity * plan.curvature * self.yaw_rate_gain
 
@@ -305,10 +360,12 @@ class ExtremumSeekingMpc(Node):
             self._log_counter += 1
             if self._log_counter * self.control_period >= 1.0:
                 self._log_counter = 0
+                line_text = "n/a" if line_distance is None else f"{line_distance:+.2f}"
                 self.get_logger().info(
                     f"kappa1={plan.curvature:+.3f} cmd_yaw_rate={yaw_rate:+.3f} "
                     f"odom_yaw_rate={self._odom_yaw_rate:+.3f} v={linear_velocity:.2f} "
-                    f"lane={plan.has_valid_lane}"
+                    f"lane={plan.has_valid_lane} "
+                    f"line_dist={line_text} line_scale={self._lane_velocity_scale:.2f}"
                 )
 
         except Exception as error:

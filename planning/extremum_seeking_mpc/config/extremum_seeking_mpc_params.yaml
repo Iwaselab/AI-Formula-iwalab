@@ -18,7 +18,17 @@
     velocity_control:
       eval_dt: 0.5                      # [s] 「この時間で何 rad 曲がるか」を見積もる時間幅
       deceleration_angle_maximum: 0.12  # [rad] 見積もり旋回角がこれを超えると減速。小さくする=早めに減速
-      deceleration_gain: 2.0            # 超過 1 rad あたりの減速量 [m/s]。大きくする=強く減速
+      deceleration_gain: 0.0            # 超過 1 rad あたりの減速量 [m/s]。大きくする=強く減速
+
+    # ===== 白線に近づいたときの減速 =====
+    # 距離は車両中心(base_footprint)から白線まで。トレッド 0.6m なので 0.3m で車輪が線上
+    lane_slowdown:
+      enable: true            # false で無効
+      preview_distance: 3.0   # [m] 現在位置と、予測軌道のこの距離までを監視。長い=早めに減速
+      start_distance: 0.75     # [m] 白線までの距離がこれ未満で減速開始
+      full_distance: 0.25      # [m] これ以下(線の外側を含む)で最低速度。start_distance より小さくする
+      min_velocity_scale: 0.5 # planned_speed に対する最低速度の倍率(0〜1)
+      recovery_rate: 0.5      # [1/s] 速度倍率の回復の速さ。小さい=ゆっくり再加速(減速は即時)
 
     # ===== 白線の折れ線化 =====
     lane:

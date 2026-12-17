@@ -165,6 +165,29 @@ class LaneCenterEstimator:
             or self._polylines[Side.RIGHT] is not None
         )
 
+    def min_line_distance(
+        self, x_points: np.ndarray, y_points: np.ndarray
+    ) -> Optional[float]:
+        """Smallest signed distance [m] from the points to either white line.
+
+        Negative means outside the line. Returns None if no point has a valid
+        line observation (same validity rule as evaluate_points).
+        """
+        query_xy = np.column_stack([np.ravel(x_points), np.ravel(y_points)])
+        best: Optional[float] = None
+        for side in (Side.LEFT, Side.RIGHT):
+            poly = self._polylines[side]
+            if poly is None:
+                continue
+            dist, beyond = signed_distance_to_polyline(
+                query_xy, poly, side, return_beyond_end=True
+            )
+            valid = (np.abs(dist) <= self.max_assoc_distance) & ~beyond
+            if np.any(valid):
+                nearest = float(np.min(dist[valid]))
+                best = nearest if best is None else min(best, nearest)
+        return best
+
     def evaluate_points(
         self,
         x_points: np.ndarray,

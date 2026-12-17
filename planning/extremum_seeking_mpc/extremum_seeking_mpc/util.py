@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 from enum import IntEnum
+from typing import Optional
+
 import numpy as np
 
 
@@ -32,6 +34,22 @@ def calculate_decelerated_velocity(
     return base_sign * reduced_speed_magnitude
 
 
+def calculate_lane_velocity_scale(
+    distance: Optional[float],
+    start_distance: float,
+    full_distance: float,
+    min_scale: float,
+) -> float:
+    """Velocity scale from the distance to the white line.
+
+    1.0 at start_distance or farther (or if no line is observed), min_scale at
+    full_distance or closer (including outside the line), linear in between.
+    """
+    if distance is None:
+        return 1.0
+    ratio = (distance - full_distance) / (start_distance - full_distance)
+    ratio = min(max(ratio, 0.0), 1.0)
+    return float(min_scale + ratio * (1.0 - min_scale))
 
 
 @dataclass
