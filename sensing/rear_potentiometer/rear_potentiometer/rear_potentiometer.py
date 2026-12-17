@@ -37,7 +37,7 @@ class RearPotentiometer(Node):
         # -------- LPF parameters -------- #
 
         Fs = 100.0       # サンプリング周波数 [Hz]
-        Fc = 1.9        # カットオフ周波数 [Hz]
+        Fc = 2.0     # カットオフ周波数 [Hz]
 
         dt = 1.0 / Fs    # サンプリング周期 [s]
         tau = 1.0 / (2.0 * math.pi * Fc)  # 時定数 [s]

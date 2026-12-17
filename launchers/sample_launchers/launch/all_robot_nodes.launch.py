@@ -159,7 +159,7 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
-        launch_args,
+        *launch_args,
         vehicle_tf_broadcaster,
         zed_node,
         vectornav,

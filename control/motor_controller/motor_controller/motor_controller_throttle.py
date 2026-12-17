@@ -1,43 +1,28 @@
-#!/usr/bin/env python
-# Pythonスクリプトとして実行することを指定
-from typing import List
-# List型ヒントを使用するためのimport
-import numpy as np
-# 数値計算ライブラリNumPyをimport
+#!/usr/bin/env python3
+
 from enum import IntEnum
-# 整数型Enumを使うためのimport
+from typing import List, Tuple
+
+import numpy as np
 import rclpy
-# ROS2 Pythonクライアントライブラリ
-from rclpy.node import Node
-# ROS2ノードクラスをimport
-from geometry_msgs.msg import Twist
-# 速度指令(Twist型)メッセージ
-from sensor_msgs.msg import Imu
-# IMUメッセージ型
 from can_msgs.msg import Frame
-# CANフレームメッセージ型
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
-# QoS設定用クラス群
-from common_python.get_ros_parameter import get_ros_parameter
-# ROSパラメータ取得用関数
+from geometry_msgs.msg import Twist
+from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32MultiArray
-# デバッグ用配列メッセージ型
+
+from common_python.get_ros_parameter import get_ros_parameter
+
 
 # ===============================
 # CAN通信用QoS設定
 # ===============================
 
 qos_can = QoSProfile(
-
     reliability=ReliabilityPolicy.BEST_EFFORT,
-    # 通信品質をBEST_EFFORTに設定
-    # （多少欠損しても高速性優先）
-
     history=HistoryPolicy.KEEP_LAST,
-    # 最新データのみ保持する方式
-
-    depth=10
-    # 最大10個保持
+    depth=10,
 )
 
 
@@ -46,15 +31,9 @@ qos_can = QoSProfile(
 # ===============================
 
 class DriveWheel(IntEnum):
-
     LEFT = 0
-    # 左車輪番号
-
     RIGHT = 1
-    # 右車輪番号
-
     NUM_DRIVE_WHEELS = 2
-    # 駆動輪数
 
 
 # ===============================
@@ -63,717 +42,700 @@ class DriveWheel(IntEnum):
 
 class MotorController(Node):
 
-    def __init__(self):
+    # CAN ID
+    CAN_COMMAND_ID = 0x210
+    CAN_RPM_FEEDBACK_ID = 0x711
+    CAN_CURRENT_FEEDBACK_ID = 0x712
 
+    # モータドライバの電流指令換算
+    #
+    # raw = 1000 のとき 50 A
+    # I_cmd [A] = raw / 1000 * 50
+    # raw = I_cmd [A] * 20
+    DRIVER_CURRENT_LIMIT_AMP = 50.0
+    DRIVER_COMMAND_FULL_SCALE = 1000
+    AMP_TO_COMMAND_GAIN = (
+        DRIVER_COMMAND_FULL_SCALE / DRIVER_CURRENT_LIMIT_AMP
+    )
+
+    def __init__(self):
         super().__init__('motor_controller')
-        # ノード名をmotor_controllerとして初期化
 
         self.get_ros_params()
-        # ROSパラメータ読み込み
+
+        # ===============================
+        # 制御状態の初期化
+        # ===============================
+
+        # 目標値
+        self.v_ref = 0.0
+        self.omega_ref = 0.0
+
+        # 実測値
+        self.omega_now = 0.0
+        self.last_can_msg = None
+
+        # ヨー角速度PID用状態
+        self.e_prev = 0.0
+        self.ie = 0.0
+        self.u_pd = 0.0
+
+        # 並進速度PID用状態
+        self.V_e_prev = 0.0
+        self.V_ie = 0.0
+        self.u_V = 0.0
+
+        # 現在の左右電流指令 [A]
+        self.current_left_cmd = 0.0
+        self.current_right_cmd = 0.0
+
+        # デバッグ用変数
+        self.rpm_right_debug = 0.0
+        self.rpm_left_debug = 0.0
+        self.rpm_avg_debug = 0.0
+        self.v_now_debug = 0.0
+        self.V_e_debug = 0.0
+
+        # CURRENT_ID = 0x712 から受信した値。
+        # ドライバ側のTPDO4がA単位を返している場合は[A]である。
+        # スケーリングされた整数値の場合は、can_callback()内で換算する。
+        self.current_right_feedback_debug = 0.0
+        self.current_left_feedback_debug = 0.0
+        self.torque_right_debug = 0.0
+        # 右モータトルク[Nm×100]
+        self.torque_left_debug = 0.0
+        # 左モータトルク[Nm×100]
 
         # ===============================
         # Publisher & Subscriber
         # ===============================
 
         buffer_size = 10
-        # 通常通信用バッファサイズ
 
         self.twist_sub = self.create_subscription(
             Twist,
             'sub_speed_command',
             self.twist_callback,
-            buffer_size
+            buffer_size,
         )
-        # 速度指令Subscriber作成
 
         self.imu_sub = self.create_subscription(
             Imu,
             'sub_imu',
             self.imu_callback,
-            buffer_size
+            buffer_size,
         )
-        # IMU Subscriber作成
 
         self.can_sub = self.create_subscription(
             Frame,
             'sub_can',
             self.can_callback,
-            qos_can
+            qos_can,
         )
-        # CAN Subscriber作成
 
         self.can_pub = self.create_publisher(
             Frame,
             'pub_can',
-            buffer_size
+            buffer_size,
         )
-        # CAN Publisher作成
 
         self.debug_pub = self.create_publisher(
             Float32MultiArray,
             'debug/controller_state',
-            18
+            18,
         )
-        # 制御内部変数をpublishするPublisher
-        #
-        # publish内容：
-        # [0]  u_V                      : 速度PID出力
-        # [1]  u_pd                     : ヨーレートPID出力
-        # [2]  angular_velocity         : 目標ヨーレート[rad/s]
-        # [3]  linear_velocity          : 目標直進速度[m/s]
-        # [4]  right wheel angular vel  : 右輪角速度[rad/s]
-        # [5]  left wheel angular vel   : 左輪角速度[rad/s]
-        # [6]  rpm_right                : 右モータRPM
-        # [7]  rpm_left                 : 左モータRPM
-        # [8]  rpm_avg                  : 左右平均RPM
-        # [9]  v_now                    : 現在速度[m/s]
-        # [10] V_e                      : 速度誤差[m/s]
-        # [11] current_right            : 右モータ電流
-        # [12] current_left             : 左モータ電流
-        # [13] torque_right            : 右モータトルク(Nm×100)
-        # [14] torque_left             : 左モータトルク(Nm×100)
 
-        self.publish_timer = self.create_timer(
-            self.publish_timer_loop_duration,
-            self.publish_canframe_callback
-        )
-        # 一定周期でCAN送信するタイマー作成
+        # ===============================
+        # CAN送信フレーム
+        # ===============================
 
         self.frame_msg = Frame()
-        # CAN送信用Frame生成
-
         self.frame_msg.header.frame_id = "can0"
-        # 使用CANインタフェース名
-
-        self.frame_msg.id = 0x210
-        # CAN ID設定
-
+        self.frame_msg.id = self.CAN_COMMAND_ID
         self.frame_msg.dlc = 8
-        # データ長8byte
 
+        # 起動直後に未初期化データを送らないよう、ゼロ指令で初期化する。
+        self.frame_msg.data = [0] * 8
+
+        # ===============================
+        # タイマー
+        # ===============================
+
+        # 左右電流指令をCAN送信する周期
+        self.publish_timer = self.create_timer(
+            self.publish_timer_loop_duration,
+            self.publish_canframe_callback,
+        )
+
+        # ヨー角速度制御周期
         self.yaw_timer = self.create_timer(
             self.pd_dt,
-            self.control_loop_callback
+            self.control_yaw_rate_callback,
         )
-        # ヨーレートPID制御周期タイマー
 
+        # 並進速度制御周期
         self.vel_timer = self.create_timer(
             self.pd_dt,
-            self.control_velo_callback
+            self.control_velocity_callback,
         )
-        # 速度PID制御周期タイマー
 
-        # ===============================
-        # ヨーレートPID用変数
-        # ===============================
-
-        self.omega_now = 0.0
-        # 現在ヨーレート[rad/s]
-
-        self.omega_ref = 0.0
-        # 目標ヨーレート[rad/s]
-
-        self.e_prev = 0.0
-        # 前回誤差
-
-        self.u_pd = 0.0
-        # PID出力
-
-        self.ie = 0.0
-        # 積分値
-
-        self.prev_omega_ref = 0.0
-        # 前回目標ヨーレート
-
-        self.last_can_msg = None
-        # 最新CANメッセージ保存用
-
-        # ===============================
-        # 速度PID用変数
-        # ===============================
-
-        self.v_ref = 0.0
-        # 目標速度[m/s]
-
-        self.u_V = 0.0
-        # 速度PID出力
-
-        self.V_e_prev = 0.0
-        # 前回速度誤差
-
-        #self.V_e_debug = float(V_e)
-
-        self.V_ie = 0.0
-        # 積分項
-
-        # ===============================
-        # デバッグ用変数
-        # ===============================
-
-        self.rpm_right_debug = 0.0
-        self.rpm_left_debug = 0.0
-        self.rpm_avg_debug = 0.0
-        self.v_now_debug = 0.0
-        self.V_e_debug = 0.0
-        self.current_right_debug = 0.0
-        # 右モータ電流
-        self.current_left_debug = 0.0
-        # 左モータ電流
-        self.torque_right_debug = 0.0
-        # 右モータトルク[Nm×100]
-        self.torque_left_debug = 0.0
-        # 左モータトルク[Nm×100]
-
+        self.get_logger().info(
+            "MotorController started in current-command mode. "
+            "Twist remains (v_ref, omega_ref)."
+        )
 
     # ===============================
     # ROSパラメータ取得
     # ===============================
 
-    def get_ros_params(self):
+    def get_ros_params(self) -> None:
 
         self.diameter = get_ros_parameter(
             self,
-            "wheel.diameter"
+            "wheel.diameter",
         )
-        # 車輪直径[m]
+        # 車輪直径 [m]
 
         self.tread = get_ros_parameter(
             self,
-            "wheel.tread"
+            "wheel.tread",
         )
-        # 車輪間距離[m]
+        # 左右車輪間距離 [m]
+        # 本ファイルでは直接電流配分には使わないが、
+        # 他のモジュールとのパラメータ互換性のため保持する。
 
         self.gear_ratio = get_ros_parameter(
             self,
-            "wheel.gear_ratio"
+            "wheel.gear_ratio",
         )
-        # ギア比
+        # モータ回転数から車輪回転数への換算に使用するギア比
 
         self.publish_timer_loop_duration = get_ros_parameter(
             self,
-            "publish_timer_loop_duration"
+            "publish_timer_loop_duration",
         )
-        # CAN送信周期[s]
+        # CAN送信周期 [s]
 
         # ===============================
-        # ヨーレートPIDゲイン
+        # ヨー角速度PIDゲイン
+        # 出力単位は差動電流 [A]
         # ===============================
 
         self.pd_dt = get_ros_parameter(self, "pd.dt")
-        # PID制御周期
-
         self.kp = get_ros_parameter(self, "pd.kp")
-        # Pゲイン
-
         self.ki = get_ros_parameter(self, "pd.ki")
-        # Iゲイン
-
         self.kd = get_ros_parameter(self, "pd.kd")
-        # Dゲイン
 
         self.max_output = get_ros_parameter(
             self,
-            "pd.max_output"
+            "pd.max_output",
         )
-        # PID出力上限
-
         self.min_output = get_ros_parameter(
             self,
-            "pd.min_output"
+            "pd.min_output",
         )
-        # PID出力下限
 
         # ===============================
-        # 速度PIDゲイン
+        # 並進速度PIDゲイン
+        # 出力単位は左右共通電流 [A]
         # ===============================
 
         self.kp_v = get_ros_parameter(self, "pd.kp_v")
-        # 速度Pゲイン
-
         self.ki_v = get_ros_parameter(self, "pd.ki_v")
-        # 速度Iゲイン
-
         self.kd_v = get_ros_parameter(self, "pd.kd_v")
-        # 速度Dゲイン
 
         self.max_output_v = get_ros_parameter(
             self,
-            "pd.max_output_v"
+            "pd.max_output_v",
         )
-        # 速度PID出力上限
-
         self.min_output_v = get_ros_parameter(
             self,
-            "pd.min_output_v"
+            "pd.min_output_v",
         )
-        # 速度PID出力下限
 
     # ===============================
     # Twist受信コールバック
     # ===============================
 
-    def twist_callback(self, msg):
+    def twist_callback(self, msg: Twist) -> None:
+        """
+        上位ノードから速度・ヨー角速度の目標値を受け取る。
 
-        self.omega_ref = msg.angular.z
-        # 目標ヨーレート更新
+        外部との連携を維持するため、Twistの意味は変更しない。
 
-        self.v_ref = msg.linear.x
-        # 目標速度更新
+            msg.linear.x  = v_ref     [m/s]
+            msg.angular.z = omega_ref [rad/s]
 
-        rpm = self.toRefRPM(
-            msg.linear.x,
-            msg.angular.z,
-            self.u_pd,
-            self.u_V
-        )
-        # 左右モータRPM計算
+        左右電流指令の計算は、このコールバックでは行わない。
+        PID出力は別タイマーで更新されるため、CAN送信タイマー側で
+        常に最新のPID出力から左右電流指令を組み立てる。
+        """
 
-        cmd_left = self.toCanCmd(
-            rpm[DriveWheel.LEFT]
-        )
-        # 左モータRPM→CANデータ変換
-
-        cmd_right = self.toCanCmd(
-            rpm[DriveWheel.RIGHT]
-        )
-        # 右モータRPM→CANデータ変換
-
-        can_data = cmd_right + cmd_left
-        # CANデータ結合
-
-        self.frame_msg.data = can_data
-        # CAN送信データへ格納
+        self.v_ref = float(msg.linear.x)
+        self.omega_ref = float(msg.angular.z)
 
     # ===============================
     # IMU受信コールバック
     # ===============================
 
-    def imu_callback(self, msg: Imu):
+    def imu_callback(self, msg: Imu) -> None:
+        """IMUから現在ヨー角速度を取得する。"""
 
-        self.omega_now = msg.angular_velocity.z
-        # IMUからヨーレート取得
+        self.omega_now = float(msg.angular_velocity.z)
 
     # ===============================
     # CAN受信コールバック
     # ===============================
 
-    def can_callback(self, msg: Frame):
+    def can_callback(self, msg: Frame) -> None:
+        """
+        モータドライバから回転数および電流フィードバックを受信する。
 
-        RPM_ID = 0x711
-        # モータRPM受信用CAN ID(TPDO3)
+        0x711:
+            data[0:4]  右モータRPM
+            data[4:8]  左モータRPM
 
-        CURRENT_ID = 0x712
-        # モータ電流受信用CAN ID(TPDO4)
+        0x712:
+            学生版コードに合わせ、
+            data[0:2]  右モータ電流値
+            data[2:4]  左モータ電流値
+            data[4:6]  右モータトルク(Nm × 100)
+            data[6:8]  左モータトルク(Nm × 100)
+            として読み取る。
+        """
 
-        # =====================
-        # RPM受信
-        # =====================
-
-        if msg.id == RPM_ID:
+        if msg.id == self.CAN_RPM_FEEDBACK_ID:
 
             if self.last_can_msg is None:
-
                 self.get_logger().info(
-                    "Subscribe CAN RPM Frame !"
+                    "Subscribed CAN RPM feedback frame."
                 )
 
             self.last_can_msg = msg
-            # RPMフレーム保存
 
-        # =====================
-        # 電流受信
-        # =====================
-
-        elif msg.id == CURRENT_ID:
+        elif msg.id == self.CAN_CURRENT_FEEDBACK_ID:
 
             current_right = int.from_bytes(
                 bytes(msg.data[0:2]),
                 byteorder='little',
-                signed=True
+                signed=True,
             )
-            # data[0:1] → 右電流
 
             current_left = int.from_bytes(
                 bytes(msg.data[2:4]),
                 byteorder='little',
-                signed=True
+                signed=True,
             )
-            # data[2:3] → 左電流
             
             torque_right = int.from_bytes(
                 bytes(msg.data[4:6]),
                 byteorder='little',
                 signed=True
 	    )
-	    # data[4:5] → 右モータトルク
 
             torque_left = int.from_bytes(
                 bytes(msg.data[6:8]),
                 byteorder='little',
                 signed=True
             )
-            # data[6:7] → 左モータトルク
-            self.current_right_debug = float(
-                current_right
+
+            # TPDO4の値が既に[A]なら、このままでよい。
+            # 係数付きの整数値なら、ここで物理単位[A]へ変換する。
+            self.current_right_feedback_debug = float(current_right)
+            self.current_left_feedback_debug = float(current_left)
+            self.torque_right_debug = float(torque_right)
+            self.torque_left_debug = float(torque_left)   
+
+    # ===============================
+    # ヨー角速度PID制御
+    # ===============================
+
+    def control_yaw_rate_callback(self) -> None:
+        """
+        ヨー角速度偏差から左右差動電流成分を計算する。
+
+            e_omega = omega_ref - omega
+
+            i_omega =
+                Kp_omega * e_omega
+                + Ki_omega * integral(e_omega)
+                + Kd_omega * d(e_omega)/dt
+
+        正の i_omega は、
+
+            i_right を増やす
+            i_left  を減らす
+
+        方向として配分される。
+        実機のモータ配線とIMUの正方向によって符号が逆の場合は、
+        calculate_current_commands()内の符号を反転する。
+        """
+
+        error = self.omega_ref - self.omega_now
+        derivative = (error - self.e_prev) / self.pd_dt
+
+        unsaturated_output = (
+            self.kp * error
+            + self.ki * self.ie
+            + self.kd * derivative
+        )
+
+        output = float(np.clip(
+            unsaturated_output,
+            self.min_output,
+            self.max_output,
+        ))
+
+        # 条件付き積分による簡易アンチワインドアップ。
+        # 飽和していない場合、または誤差が飽和を解消する向きの場合のみ
+        # 積分状態を更新する。
+        saturation_high = unsaturated_output > self.max_output
+        saturation_low = unsaturated_output < self.min_output
+
+        if (
+            (not saturation_high and not saturation_low)
+            or (saturation_high and error < 0.0)
+            or (saturation_low and error > 0.0)
+        ):
+            self.ie += error * self.pd_dt
+
+        self.u_pd = output
+        self.e_prev = error
+
+    # ===============================
+    # 並進速度PID制御
+    # ===============================
+
+    def control_velocity_callback(self) -> None:
+        """
+        並進速度偏差から左右共通電流成分を計算する。
+        並進速度司令の値がgamepadで1.5のときにせっていしている
+        v_ref(1.5)に20をかけて30 Aかける仕様になっている
+        """
+
+        velocity_now = self.calc_linear_velocity_from_can()
+        error = self.v_ref - velocity_now
+        derivative = (error - self.V_e_prev) / self.pd_dt
+
+        unsaturated_output = (
+             self.v_ref * 4
+#            self.kp_v * error
+#            + self.ki_v * self.V_ie
+#            + self.kd_v * derivative
+        )
+
+        output = float(np.clip(
+            unsaturated_output,
+            self.min_output_v,
+            self.max_output_v,
+        ))
+
+        saturation_high = unsaturated_output > self.max_output_v
+        saturation_low = unsaturated_output < self.min_output_v
+
+        if (
+            (not saturation_high and not saturation_low)
+            or (saturation_high and error < 0.0)
+            or (saturation_low and error > 0.0)
+        ):
+            self.V_ie += error * self.pd_dt
+
+        self.u_V = output
+        self.V_e_prev = error
+        self.V_e_debug = float(error)
+
+    # ===============================
+    # PID出力から左右電流指令を生成
+    # ===============================
+
+    def calculate_current_commands(self) -> Tuple[float, float]:
+        """
+        並進速度PID出力とヨー角速度PID出力から、
+        左右モータの指令電流[A]を生成する。
+
+        並進成分:
+            i_v = u_V
+
+        旋回成分:
+            i_omega = u_pd
+
+        電流配分:
+            i_right = i_v + i_omega
+            i_left  = i_v - i_omega
+
+        左右いずれかがドライバ上限50 Aを超えた場合は、
+        両電流を同じ倍率で縮小する。
+
+        個別クリップではなく同一倍率で縮小する理由は、
+        並進成分と旋回成分の比を可能な限り維持するためである。
+        """
+
+        common_current = float(self.u_V)
+        differential_current = float(self.u_pd)
+
+        current_left = common_current - differential_current
+        current_right = common_current + differential_current
+
+        max_abs_current = max(
+            abs(current_left),
+            abs(current_right),
+        )
+
+        if max_abs_current > self.DRIVER_CURRENT_LIMIT_AMP:
+            scale = (
+                self.DRIVER_CURRENT_LIMIT_AMP
+                / max_abs_current
             )
-            # デバッグ用保存
+            current_left *= scale
+            current_right *= scale
 
-            self.current_left_debug = float(
-                current_left
-            )
-            # デバッグ用保存
-            self.torque_right_debug = float(
-                torque_right
-            )
-            # デバッグ用保存
+        return float(current_left), float(current_right)
 
-            self.torque_left_debug = float(
-                torque_left
-            )    
-            # デバッグ用保存
+    # ===============================
+    # 電流[A]からCAN指令整数値へ変換
+    # ===============================
 
-#    def can_callback(self, msg: Frame):
+    @classmethod
+    def current_to_can_command(cls, current_amp: float) -> int:
+        """
+        指令電流[A]をモータドライバへ送る整数値へ変換する。
 
-#        RPM_ID = 0x711
-#       # モータRPM受信用CAN ID(TPDO3)
- 
-#       if msg.id != RPM_ID:
-#            return
-#        # 指定ID以外は無視
+            I_cmd [A] = raw / 1000 * 50
 
-#        if self.last_can_msg is None:
+        よって、
 
-#            self.get_logger().info(
-#                "Subscribe CAN RPM Frame !"
-#            )
-#            # 初回受信ログ表示
+            raw = I_cmd [A] * 20
 
-#        self.last_can_msg = msg
-#        # 最新CANメッセージ保存
+        となる。
+        """
 
+        limited_current = float(np.clip(
+            current_amp,
+            -cls.DRIVER_CURRENT_LIMIT_AMP,
+            cls.DRIVER_CURRENT_LIMIT_AMP,
+        ))
 
+        raw_command = round(
+            limited_current * cls.AMP_TO_COMMAND_GAIN
+        )
+
+        return int(np.clip(
+            raw_command,
+            -cls.DRIVER_COMMAND_FULL_SCALE,
+            cls.DRIVER_COMMAND_FULL_SCALE,
+        ))
+
+    # ===============================
+    # CAN整数値を4byteへ変換
+    # ===============================
+
+    @staticmethod
+    def toCanCmd(command_value: int) -> List[int]:
+        """
+        符号付き整数値を4byte little endianへ変換する。
+
+        この関数は物理量の換算を行わない。
+        速度制御モードではRPM指令値、
+        電流制御モードでは電流指令のraw値を格納する。
+        """
+
+        byte_data = int(command_value).to_bytes(
+            4,
+            byteorder="little",
+            signed=True,
+        )
+
+        return list(byte_data)
 
     # ===============================
     # CAN送信タイマー
     # ===============================
 
-    def publish_canframe_callback(self):
+    def publish_canframe_callback(self) -> None:
+        """
+        最新のPID出力から左右電流指令を生成し、CAN送信する。
+
+        学生版ではTwist受信時にCANデータを更新していたが、
+        PID出力は別タイマーで変化するため、その構造では
+        新しいTwistが届くまでCAN指令値が更新されない。
+
+        本実装ではCAN送信周期ごとに最新のu_V, u_pdから
+        左右電流を再計算する。
+        """
+
+        current_left, current_right = (
+            self.calculate_current_commands()
+        )
+
+        self.current_left_cmd = current_left
+        self.current_right_cmd = current_right
+
+        raw_left = self.current_to_can_command(current_left)
+        raw_right = self.current_to_can_command(current_right)
+
+        # 既存仕様を維持し、右4byte + 左4byteの順に格納する。
+        cmd_right = self.toCanCmd(raw_right)
+        cmd_left = self.toCanCmd(raw_left)
+
+        self.frame_msg.header.stamp = (
+            self.get_clock().now().to_msg()
+        )
+        self.frame_msg.data = cmd_right + cmd_left
 
         self.can_pub.publish(self.frame_msg)
-        # CANフレーム送信
-
-    # ===============================
-    # ヨーレートPID制御
-    # ===============================
-
-    def control_loop_callback(self):
-
-        omega_ref = self.omega_ref
-        # 現在目標ヨーレート取得
-
-        e = omega_ref - self.omega_now
-        # 誤差計算
-
-        de = (e - self.e_prev) / self.pd_dt
-        # 微分項計算
-
-        u = (
-            self.kp * e
-            + self.kd * de
-            + self.ki * self.ie
-        )
-        # PID出力計算
-
-        if u > self.max_output:
-
-            u = self.max_output
-            # 上限飽和
-
-        elif u < self.min_output:
-
-            u = self.min_output
-            # 下限飽和
-
-        else:
-
-            self.ie += e * self.pd_dt
-            # 積分項更新
-
-        self.u_pd = u
-        # PID出力保存
-
-        self.e_prev = e
-        # 前回誤差更新
-
-        self.prev_omega_ref = omega_ref
-        # 前回目標値更新
-
-    # ===============================
-    # 速度PID制御
-    # ===============================
-
-    def control_velo_callback(self):
-
-        V_now = self.calc_linear_velocity_from_can()
-        # 現在速度算出
-
-        V_ref = self.v_ref
-        # 目標速度取得
-
-        V_e = V_ref - V_now
-        # 速度誤差
-
-        V_de = (
-            V_e - self.V_e_prev
-        ) / self.pd_dt
-        # 微分項
-
-        u_V = (
-            self.kp_v * V_e
-            + self.kd_v * V_de
-            + self.ki_v * self.V_ie
-        )
-        # PID出力
-
-        if u_V > self.max_output_v:
-
-            u_V = self.max_output_v
-            # 上限飽和
-
-        elif u_V < self.min_output_v:
-
-            u_V = self.min_output_v
-            # 下限飽和
-
-        else:
-
-            self.V_ie += V_e * self.pd_dt
-            # 積分更新
-
-        self.u_V = u_V
-        # 出力保存
-
-        self.V_e_prev = V_e
-        # 前回誤差更新
-
-    # ===============================
-    # 速度→左右RPM変換
-    # ===============================
-
-    def toRefRPM(
-        self,
-        linear_velocity,
-        angular_velocity,
-        u_pd,
-        u_V
-    ):
-
-        wheel_angular_velocities = np.zeros(
-            DriveWheel.NUM_DRIVE_WHEELS
-        )
-        # 左右輪角速度配列生成
-
-        wheel_angular_velocities[
-            DriveWheel.LEFT
-        ] = (
-            (linear_velocity )
-            # + u_V
-            - (self.tread / self.diameter)
-            * angular_velocity
-            - u_pd
-        )
-        # 左輪角速度計算
-
-        wheel_angular_velocities[
-            DriveWheel.RIGHT
-        ] = (
-            (linear_velocity )
-            # + u_V
-            + (self.tread / self.diameter)
-            * angular_velocity
-             + u_pd
-        )
-        # 右輪角速度計算
-
-        minute_to_second = 60.
-        # 秒→分変換係数
-
-        rpm = (
-            wheel_angular_velocities*600
-           
-        )
-        #* (minute_to_second / (2. * np.pi))
-        # rad/s→rpm変換
-                # ===============================
-        # デバッグデータpublish
-        # ===============================
-
-        debug_msg = Float32MultiArray()
-        # デバッグ用メッセージ生成
-
-        debug_msg.data = [
-
-            float(u_V),
-            # 速度PID制御出力
-
-            float(u_pd),
-            # ヨーレートPID制御出力
-
-            float(angular_velocity),
-            # 目標ヨーレート[rad/s]
-
-            float(linear_velocity),
-            # 目標直進速度[m/s]
-
-            float(
-                wheel_angular_velocities[
-                    DriveWheel.RIGHT
-                ]
-            ),
-            # 右車輪角速度[rad/s]
-
-            float(
-                wheel_angular_velocities[
-                    DriveWheel.LEFT
-                ]
-            ),
-            # 左車輪角速度[rad/s]
-
-            float(self.rpm_right_debug),
-            # 右モータRPM
-
-            float(self.rpm_left_debug),
-            # 左モータRPM
-
-            float(self.rpm_avg_debug),
-            # 平均RPM
-
-            float(self.v_now_debug),
-            # 現在速度[m/s]
-
-            float(self.V_e_debug),      
-            # 速度誤差
-            float(self.current_right_debug),
-            # 右モータ電流
-
-            float(self.current_left_debug),
-            # 左モータ電流
-            
-            float(self.torque_right_debug),
-            # 右モータトルク  
-            
-            float(self.torque_left_debug),
-            # 左モータトルク
-        ]
-
-        self.debug_pub.publish(debug_msg)
-        # デバッグ情報をTopicへpublish
-        
-        return (
-            rpm * self.gear_ratio
-        ).tolist()
-        # ギア比考慮して返却
-
-    # ===============================
-    # RPM→CANデータ変換
-    # ===============================
-
-    @staticmethod
-    def toCanCmd(rpm: float) -> List[int]:
-
-        rounded = round(rpm)
-        # RPM整数化
-
-        bytes = rounded.to_bytes(
-            4,
-            "little",
-            signed=True
-        )
-        # 4byte little endian変換
-
-        return list(bytes)
-        # list型へ変換
+        self.publish_debug_state()
 
     # ===============================
     # CANから現在速度計算
     # ===============================
 
-    def calc_linear_velocity_from_can(self):
+    def calc_linear_velocity_from_can(self) -> float:
+        """
+        0x711で受信した左右モータRPMの平均から、
+        車体並進速度[m/s]を算出する。
+        """
 
         if self.last_can_msg is None:
-
             return 0.0
-            # CAN未受信なら0返却
 
         data = self.last_can_msg.data
-        # CANデータ取得
 
         rpm_right = int.from_bytes(
-            data[0:4],
+            bytes(data[0:4]),
             byteorder='little',
-            signed=True
+            signed=True,
         )
-        # 右モータRPM復元
 
         rpm_left = int.from_bytes(
-            data[4:8],
+            bytes(data[4:8]),
             byteorder='little',
-            signed=True
+            signed=True,
         )
-        # 左モータRPM復元
 
-        rpm_avg = 0.5 * (
-            rpm_right + rpm_left
-        )
-        # 平均RPM
+        rpm_avg = 0.5 * (rpm_right + rpm_left)
 
         self.rpm_right_debug = float(rpm_right)
         self.rpm_left_debug = float(rpm_left)
         self.rpm_avg_debug = float(rpm_avg)
 
         wheel_radius = self.diameter * 0.5
-        # 車輪半径[m]
 
-        v = (
-            (rpm_avg * 2.0 * np.pi / 60.0)
+        velocity = (
+            rpm_avg
+            * 2.0
+            * np.pi
+            / 60.0
             * wheel_radius
             / self.gear_ratio
         )
-        # rpm→m/s変換
 
-        self.v_now_debug = float(v)
+        self.v_now_debug = float(velocity)
 
-        return v
-        # 現在速度返却
+        return float(velocity)
+
+    # ===============================
+    # デバッグ情報publish
+    # ===============================
+
+    def publish_debug_state(self) -> None:
+        """
+        制御内部状態を既存デバッグトピックへpublishする。
+
+        data:
+            [0]  u_V                         左右共通電流成分 [A]
+            [1]  u_pd                        左右差動電流成分 [A]
+            [2]  omega_ref                   目標ヨー角速度 [rad/s]
+            [3]  v_ref                       目標並進速度 [m/s]
+            [4]  current_right_cmd           右指令電流 [A]
+            [5]  current_left_cmd            左指令電流 [A]
+            [6]  rpm_right                   右モータRPM
+            [7]  rpm_left                    左モータRPM
+            [8]  rpm_avg                     左右平均RPM
+            [9]  v_now                       現在速度 [m/s]
+            [10] velocity_error              速度偏差 [m/s]
+            [11] current_right_feedback      ドライバ受信値
+            [12] current_left_feedback       ドライバ受信値
+            [13] torque_right            : 右モータトルク(Nm×100)
+            [14] torque_left             : 左モータトルク(Nm×100)
+        """
+
+        debug_msg = Float32MultiArray()
+
+        debug_msg.data = [
+            float(self.u_V),
+            float(self.u_pd),
+            float(self.omega_ref),
+            float(self.v_ref),
+            float(self.current_right_cmd),
+            float(self.current_left_cmd),
+            float(self.rpm_right_debug),
+            float(self.rpm_left_debug),
+            float(self.rpm_avg_debug),
+            float(self.v_now_debug),
+            float(self.V_e_debug),
+            float(self.current_right_feedback_debug),
+            float(self.current_left_feedback_debug),
+            float(self.torque_right_debug),
+            float(self.torque_left_debug),
+        ]
+
+        self.debug_pub.publish(debug_msg)
+
+    # ===============================
+    # 停止・終了処理
+    # ===============================
+
+    def stop_vehicle(self) -> None:
+        """
+        ノード終了時にゼロ電流指令を送信する。
+
+        これは制御停止時の安全な出力初期化であり、
+        車両を閉ループで制動する処理ではない。
+        """
+
+        self.v_ref = 0.0
+        self.omega_ref = 0.0
+
+        self.u_V = 0.0
+        self.u_pd = 0.0
+
+        self.V_ie = 0.0
+        self.ie = 0.0
+
+        zero_command = self.toCanCmd(0)
+
+        self.frame_msg.header.stamp = (
+            self.get_clock().now().to_msg()
+        )
+        self.frame_msg.data = zero_command + zero_command
+
+        self.can_pub.publish(self.frame_msg)
 
 
 # ===============================
 # メイン関数
 # ===============================
 
-def main(args=None):
+def main(args=None) -> None:
 
     rclpy.init(args=args)
-    # ROS2初期化
-
     motor_controller = MotorController()
-    # ノード生成
 
-    rclpy.spin(motor_controller)
-    # ノード実行
+    try:
+        rclpy.spin(motor_controller)
 
-    motor_controller.destroy_node()
-    # ノード削除
+    except KeyboardInterrupt:
+        motor_controller.get_logger().info(
+            "KeyboardInterrupt received. Sending zero-current command."
+        )
 
-    rclpy.shutdown()
-    # ROS2終了
+    finally:
+        motor_controller.stop_vehicle()
+        motor_controller.destroy_node()
 
+        if rclpy.ok():
+            rclpy.shutdown()
 
-# ===============================
-# Python実行時エントリ
-# ===============================
 
 if __name__ == '__main__':
-
     main()
-    # main関数実行
