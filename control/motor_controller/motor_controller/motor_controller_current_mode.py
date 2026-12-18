@@ -36,6 +36,10 @@ motor_controller_current_mode.py
        i_right = i_v + i_omega
        i_left  = i_v - i_omega
 
+   rpm_compensation.enabled がtrueの場合のみ、直進付近で
+   左右独立のRPM偏差からPI制御で求めた補償電流をそれぞれ加算する。
+   Ki=0なら従来のP補償となる。
+
 3. モータドライバの電流指令換算は、確認済みの関係
 
        I_cmd [A] = raw_command / 1000 * 50
@@ -56,6 +60,8 @@ motor_controller_current_mode.py
    電流 [A] を出力する制御器として再調整する必要がある。
 """
 
+import math
+import time
 from enum import IntEnum
 from typing import List, Tuple
 
@@ -131,6 +137,11 @@ class MotorController(Node):
         self.omega_now = 0.0
         self.last_can_msg = None
 
+        # RPM補償用：最後に正常な指令・RPMを受信した時刻 [s]
+        # monotonic()を使い、ROS時刻の変更による影響を避ける。
+        self.last_twist_time = None
+        self.last_rpm_time = None
+
         # ヨー角速度PID用状態
         self.e_prev = 0.0
         self.ie = 0.0
@@ -151,6 +162,19 @@ class MotorController(Node):
         self.rpm_avg_debug = 0.0
         self.v_now_debug = 0.0
         self.V_e_debug = 0.0
+
+        # 左右RPM補償の積分状態（Kiを掛けた電流値 [A]）
+        self.rpm_integral_right = 0.0
+        self.rpm_integral_left = 0.0
+
+        # 直進時RPM補償のデバッグ用変数
+        self.rpm_ref_right = 0.0
+        self.rpm_ref_left = 0.0
+        self.rpm_error_right = 0.0
+        self.rpm_error_left = 0.0
+        self.current_comp_right = 0.0
+        self.current_comp_left = 0.0
+        self.rpm_comp_alpha = 0.0
 
         # CURRENT_ID = 0x712 から受信した値。
         # ドライバ側のTPDO4がA単位を返している場合は[A]である。
@@ -239,6 +263,9 @@ class MotorController(Node):
             "MotorController started in current-command mode. "
             "Twist remains (v_ref, omega_ref)."
         )
+        self.get_logger().info(
+            f"Straight RPM compensation enabled: {self.rpm_comp_enabled}"
+        )
 
     # ===============================
     # ROSパラメータ取得
@@ -257,8 +284,7 @@ class MotorController(Node):
             "wheel.tread",
         )
         # 左右車輪間距離 [m]
-        # 本ファイルでは直接電流配分には使わないが、
-        # 他のモジュールとのパラメータ互換性のため保持する。
+        # 左右の目標RPM計算にも使用する。
 
         self.gear_ratio = get_ros_parameter(
             self,
@@ -309,6 +335,70 @@ class MotorController(Node):
             "pd.min_output_v",
         )
 
+        # ===============================
+        # 直進時限定の左右独立RPM補償
+        # ===============================
+        # YAMLが未設定でも従来動作になるよう、enabledの既定値はFalse。
+        # ROS 2のパラメータ宣言時にYAMLの設定値を読み込む。
+        self.rpm_comp_enabled = self.declare_parameter(
+            "rpm_compensation.enabled", False
+        ).value
+        self.kp_rpm_right = self.declare_parameter(
+            "rpm_compensation.kp_right", 0.005
+        ).value
+        self.kp_rpm_left = self.declare_parameter(
+            "rpm_compensation.kp_left", 0.005
+        ).value
+        self.ki_rpm_right = self.declare_parameter(
+            "rpm_compensation.ki_right", 0.0
+        ).value
+        self.ki_rpm_left = self.declare_parameter(
+            "rpm_compensation.ki_left", 0.0
+        ).value
+        self.max_current_comp = self.declare_parameter(
+            "rpm_compensation.max_current", 2.0
+        ).value
+        self.yaw_threshold_off = self.declare_parameter(
+            "rpm_compensation.yaw_threshold_off", 0.05
+        ).value
+        self.min_velocity_comp = self.declare_parameter(
+            "rpm_compensation.min_velocity", 0.1
+        ).value
+        self.rpm_feedback_timeout = self.declare_parameter(
+            "rpm_compensation.rpm_timeout", 0.2
+        ).value
+        self.twist_command_timeout = self.declare_parameter(
+            "rpm_compensation.twist_timeout", 0.5
+        ).value
+
+        # 設定ミスによるゼロ除算・負のゲイン等を防ぐ。
+        if self.rpm_comp_enabled:
+            values = (
+                self.kp_rpm_right, self.kp_rpm_left,
+                self.ki_rpm_right, self.ki_rpm_left,
+                self.publish_timer_loop_duration,
+                self.max_current_comp,
+                self.yaw_threshold_off, self.min_velocity_comp,
+                self.rpm_feedback_timeout, self.twist_command_timeout,
+                self.diameter, self.gear_ratio, self.tread,
+            )
+            if not all(math.isfinite(value) for value in values) or not (
+                self.kp_rpm_right >= 0.0
+                and self.kp_rpm_left >= 0.0
+                and self.ki_rpm_right >= 0.0
+                and self.ki_rpm_left >= 0.0
+                and self.publish_timer_loop_duration > 0.0
+                and 0.0 <= self.max_current_comp <= self.DRIVER_CURRENT_LIMIT_AMP
+                and self.yaw_threshold_off > 0.0
+                and self.min_velocity_comp > 0.0
+                and self.rpm_feedback_timeout > 0.0
+                and self.twist_command_timeout > 0.0
+                and self.diameter > 0.0
+                and self.gear_ratio > 0.0
+                and self.tread > 0.0
+            ):
+                raise ValueError("Invalid rpm_compensation or wheel parameters.")
+
     # ===============================
     # Twist受信コールバック
     # ===============================
@@ -329,6 +419,12 @@ class MotorController(Node):
 
         self.v_ref = float(msg.linear.x)
         self.omega_ref = float(msg.angular.z)
+
+        # RPM補償は有限な目標値を受信した場合のみ許可する。
+        if math.isfinite(self.v_ref) and math.isfinite(self.omega_ref):
+            self.last_twist_time = time.monotonic()
+        else:
+            self.last_twist_time = None
 
     # ===============================
     # IMU受信コールバック
@@ -362,12 +458,18 @@ class MotorController(Node):
 
         if msg.id == self.CAN_RPM_FEEDBACK_ID:
 
+            # RPMは右・左ともに4byte必要。異常フレームは使用しない。
+            if msg.dlc != 8 or len(msg.data) < 8:
+                self.last_rpm_time = None
+                return
+
             if self.last_can_msg is None:
                 self.get_logger().info(
                     "Subscribed CAN RPM feedback frame."
                 )
 
             self.last_can_msg = msg
+            self.last_rpm_time = time.monotonic()
 
         elif msg.id == self.CAN_CURRENT_FEEDBACK_ID:
 
@@ -406,6 +508,10 @@ class MotorController(Node):
     # ヨー角速度PID制御
     # ===============================
 
+    def is_stop_command(self) -> bool:
+        """並進速度とヨーレートの目標値が両方とも0なら停止指令。"""
+        return self.v_ref == 0.0 and self.omega_ref == 0.0
+
     def control_yaw_rate_callback(self) -> None:
         """
         ヨー角速度偏差から左右差動電流成分を計算する。
@@ -430,6 +536,12 @@ class MotorController(Node):
         error = self.omega_ref - self.omega_now
         derivative = (error - self.e_prev) / self.pd_dt
 
+        # 完全停止指令中は残留積分を毎周期リセットする。
+        # 出力計算前にリセットし、P/Dによる減速・姿勢制御は維持する。
+        stop_command = self.is_stop_command()
+        if stop_command:
+            self.ie = 0.0
+
         unsaturated_output = (
             self.kp * error
             + self.ki * self.ie
@@ -448,7 +560,8 @@ class MotorController(Node):
         saturation_high = unsaturated_output > self.max_output
         saturation_low = unsaturated_output < self.min_output
 
-        if (
+        # 停止指令中は再積分を禁止。再発進・その場旋回時は通常制御に戻る。
+        if not stop_command and (
             (not saturation_high and not saturation_low)
             or (saturation_high and error < 0.0)
             or (saturation_low and error > 0.0)
@@ -481,6 +594,12 @@ class MotorController(Node):
         error = self.v_ref - velocity_now
         derivative = (error - self.V_e_prev) / self.pd_dt
 
+        # 完全停止指令中は残留積分を毎周期リセットする。
+        # 出力計算前にリセットし、P/Dによる減速・姿勢制御は維持する。
+        stop_command = self.is_stop_command()
+        if stop_command:
+            self.V_ie = 0.0
+
         unsaturated_output = (
             self.kp_v * error
             + self.ki_v * self.V_ie
@@ -496,7 +615,8 @@ class MotorController(Node):
         saturation_high = unsaturated_output > self.max_output_v
         saturation_low = unsaturated_output < self.min_output_v
 
-        if (
+        # 停止指令中は再積分を禁止。再発進・その場旋回時は通常制御に戻る。
+        if not stop_command and (
             (not saturation_high and not saturation_low)
             or (saturation_high and error < 0.0)
             or (saturation_low and error > 0.0)
@@ -506,6 +626,162 @@ class MotorController(Node):
         self.u_V = output
         self.V_e_prev = error
         self.V_e_debug = float(error)
+
+    # ===============================
+    # 直進時限定の左右独立RPMフィードバック補償
+    # ===============================
+
+    def reset_rpm_integrals(self) -> None:
+        """左右RPM補償の積分状態を初期化する。"""
+        self.rpm_integral_right = 0.0
+        self.rpm_integral_left = 0.0
+
+    def update_rpm_integral(
+        self, error: float, kp: float, ki: float, integral: float
+    ) -> float:
+        """補償電流の飽和を考慮して積分電流[A]の候補を計算する。"""
+        if ki == 0.0:
+            return 0.0
+
+        # この関数はCAN送信タイマーの周期で呼ばれる。
+        delta_i = ki * error * self.publish_timer_loop_duration
+        candidate = float(np.clip(
+            integral + delta_i,
+            -self.max_current_comp,
+            self.max_current_comp,
+        ))
+        # 補償出力の飽和を悪化させる積分は行わない。
+        candidate_output = kp * error + candidate
+        if (
+            (candidate_output > self.max_current_comp and candidate > integral)
+            or (candidate_output < -self.max_current_comp and candidate < integral)
+        ):
+            return integral
+        return candidate
+
+    def calculate_rpm_compensation(self) -> Tuple[float, float]:
+        """
+        左右の目標RPMと実測RPMの偏差から独立に補償電流[A]を生成する。
+        戻り値の順序は (左, 右)。
+
+        直進・旋回の判定は目標ヨーレートで行う。
+        omega_ref == 0.0 のときのみ補償適用率を100%とし、
+        0 < |omega_ref| < yaw_threshold_off では線形に減少させる。
+        |omega_ref| >= yaw_threshold_off ではゼロとする。
+        積分更新はomega_ref == 0.0の場合のみ行う。
+        非ゼロで補償が残る範囲では積分を保持し、alphaで出力を減衰する。
+        補償無効時は積分をリセットする。
+        """
+
+        # 無効時に前回の補償値を残さない。
+        self.rpm_ref_right = 0.0
+        self.rpm_ref_left = 0.0
+        self.rpm_error_right = 0.0
+        self.rpm_error_left = 0.0
+        self.current_comp_right = 0.0
+        self.current_comp_left = 0.0
+        self.rpm_comp_alpha = 0.0
+
+        # YAMLのスイッチがfalseなら既存の電流配分に戻る。
+        if not self.rpm_comp_enabled:
+            self.reset_rpm_integrals()
+            return 0.0, 0.0
+
+        # 指令およびRPM未受信・通信途絶時は追加補償を無効にする。
+        # 注意：従来PIDの出力を停止する処理ではない。
+        now = time.monotonic()
+        if (
+            self.last_twist_time is None
+            or self.last_rpm_time is None
+            or self.last_can_msg is None
+            or now - self.last_twist_time > self.twist_command_timeout
+            or now - self.last_rpm_time > self.rpm_feedback_timeout
+        ):
+            self.reset_rpm_integrals()
+            return 0.0, 0.0
+
+        # 最新のCANフレームを使用する。
+        # 並進速度PIDタイマーで更新するdebug値に依存しない。
+        self.calc_linear_velocity_from_can()
+
+        # 車輪半径とギア比から、車輪速度[m/s]をモータRPMに変換。
+        r = self.diameter / 2.0
+        C = 60.0 * self.gear_ratio / (2.0 * np.pi * r)
+
+        # 小さなヨーレート指令も左右の目標RPMに反映する。
+        self.rpm_ref_right = C * (
+            self.v_ref + self.tread / 2.0 * self.omega_ref
+        )
+        self.rpm_ref_left = C * (
+            self.v_ref - self.tread / 2.0 * self.omega_ref
+        )
+
+        # 左右それぞれのRPM偏差。
+        self.rpm_error_right = self.rpm_ref_right - self.rpm_right_debug
+        self.rpm_error_left = self.rpm_ref_left - self.rpm_left_debug
+
+        # 停止・低速指令・後退指令時は追加補償を行わない。
+        if self.v_ref < self.min_velocity_comp:
+            self.reset_rpm_integrals()
+            return 0.0, 0.0
+
+        # 目標ヨーレート0でのみalpha=1。非ゼロでは直ちに線形に減少。
+        # yaw_threshold_off以上ではalpha=0（左右旋回で対称）。
+        self.rpm_comp_alpha = float(np.clip(
+            1.0 - abs(self.omega_ref) / self.yaw_threshold_off,
+            0.0,
+            1.0,
+        ))
+
+        if self.rpm_comp_alpha == 0.0:
+            self.reset_rpm_integrals()
+            return 0.0, 0.0
+
+        # 左右独立のPI制御。積分は完全な直進指令時のみ更新する。
+        # 旋回移行中は積分状態を保持し、P項とI項の両方をalphaで減衰。
+        if self.omega_ref == 0.0:
+            next_right = self.update_rpm_integral(
+                self.rpm_error_right, self.kp_rpm_right,
+                self.ki_rpm_right, self.rpm_integral_right,
+            )
+            next_left = self.update_rpm_integral(
+                self.rpm_error_left, self.kp_rpm_left,
+                self.ki_rpm_left, self.rpm_integral_left,
+            )
+
+            # 最終電流の50 A制限も考慮する。
+            # 積分更新候補を含む左右電流が制限を超える場合、
+            # 両側の積分を増やさない（絶対値を減らす更新のみ許可）。
+            candidate_right = self.u_V + self.u_pd + float(np.clip(
+                self.kp_rpm_right * self.rpm_error_right + next_right,
+                -self.max_current_comp, self.max_current_comp,
+            ))
+            candidate_left = self.u_V - self.u_pd + float(np.clip(
+                self.kp_rpm_left * self.rpm_error_left + next_left,
+                -self.max_current_comp, self.max_current_comp,
+            ))
+            if max(abs(candidate_right), abs(candidate_left)) > self.DRIVER_CURRENT_LIMIT_AMP:
+                if abs(next_right) > abs(self.rpm_integral_right):
+                    next_right = self.rpm_integral_right
+                if abs(next_left) > abs(self.rpm_integral_left):
+                    next_left = self.rpm_integral_left
+
+            self.rpm_integral_right = next_right
+            self.rpm_integral_left = next_left
+
+        # 各側でPI出力に上限を設けてから補償適用率alphaを掛ける。
+        self.current_comp_right = self.rpm_comp_alpha * float(np.clip(
+            self.kp_rpm_right * self.rpm_error_right + self.rpm_integral_right,
+            -self.max_current_comp,
+            self.max_current_comp,
+        ))
+        self.current_comp_left = self.rpm_comp_alpha * float(np.clip(
+            self.kp_rpm_left * self.rpm_error_left + self.rpm_integral_left,
+            -self.max_current_comp,
+            self.max_current_comp,
+        ))
+
+        return self.current_comp_left, self.current_comp_right
 
     # ===============================
     # PID出力から左右電流指令を生成
@@ -523,8 +799,11 @@ class MotorController(Node):
             i_omega = u_pd
 
         電流配分:
-            i_right = i_v + i_omega
-            i_left  = i_v - i_omega
+            i_right = i_v + i_omega + i_comp_right
+            i_left  = i_v - i_omega + i_comp_left
+
+        RPM補償はYAMLで有効化し、直進付近でのみ適用する。
+        無効時は i_comp_right = i_comp_left = 0。
 
         左右いずれかがドライバ上限50 Aを超えた場合は、
         両電流を同じ倍率で縮小する。
@@ -536,8 +815,11 @@ class MotorController(Node):
         common_current = float(self.u_V)
         differential_current = float(self.u_pd)
 
-        current_left = common_current - differential_current
-        current_right = common_current + differential_current
+        # 左右独立の補償電流を加算する。
+        comp_left, comp_right = self.calculate_rpm_compensation()
+
+        current_left = common_current - differential_current + comp_left
+        current_right = common_current + differential_current + comp_right
 
         max_abs_current = max(
             abs(current_left),
@@ -720,6 +1002,17 @@ class MotorController(Node):
             [12] current_left_feedback       ドライバ受信値
             [13] torque_right            : 右モータトルク(Nm×100)
             [14] torque_left             : 左モータトルク(Nm×100)
+            [15] rpm_ref_right             右目標RPM
+            [16] rpm_ref_left              左目標RPM
+            [17] rpm_error_right           右RPM偏差
+            [18] rpm_error_left            左RPM偏差
+            [19] current_comp_right        右RPM補償電流 [A]（全体制限前）
+            [20] current_comp_left         左RPM補償電流 [A]（全体制限前）
+            [21] rpm_comp_alpha            補償適用率 [0〜1]
+            [22] rpm_comp_enabled          YAMLスイッチ (0/1)
+
+        [0]〜[14]は既存の順序を維持する。
+        [15]〜[18]はスイッチOFF・受信異常時には0となる。
         """
 
         debug_msg = Float32MultiArray()
@@ -740,6 +1033,14 @@ class MotorController(Node):
             float(self.current_left_feedback_debug),
             float(self.torque_right_debug),
             float(self.torque_left_debug),
+            float(self.rpm_ref_right),
+            float(self.rpm_ref_left),
+            float(self.rpm_error_right),
+            float(self.rpm_error_left),
+            float(self.current_comp_right),
+            float(self.current_comp_left),
+            float(self.rpm_comp_alpha),
+            float(self.rpm_comp_enabled),
         ]
 
         self.debug_pub.publish(debug_msg)
@@ -764,6 +1065,12 @@ class MotorController(Node):
 
         self.V_ie = 0.0
         self.ie = 0.0
+
+        self.current_comp_right = 0.0
+        self.current_comp_left = 0.0
+        self.rpm_comp_alpha = 0.0
+        self.reset_rpm_integrals()
+        self.last_twist_time = None
 
         zero_command = self.toCanCmd(0)
 

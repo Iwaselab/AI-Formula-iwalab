@@ -19,3 +19,17 @@
       kd_v: 0
       max_output_v: 10.0
       min_output_v: -10.0
+
+    # 直進時限定の左右独立RPMフィードバック補償
+    rpm_compensation:
+      enabled: true             # true: 補償ON / false: 従来制御（起動時に読み込み）
+      kp_right: 0.07            # 右RPM補償Pゲイン [A/rpm]（試験用仮値）
+      ki_right: 0.0              # 右RPM補償Iゲイン [A/(rpm*s)]（初期値0）
+      kp_left: 0.07             # 左RPM補償Pゲイン [A/rpm]（試験用仮値）
+      ki_left: 0.0               # 左RPM補償Iゲイン [A/(rpm*s)]（初期値0）
+      max_current: 5.0           # 左右それぞれの補償電流上限 [A]
+      # 目標ヨーレート0でのみ補償100%。非ゼロから線形に減少。
+      yaw_threshold_off: 0.6    # |目標ヨーレート| がこれ以上なら補償0% [rad/s]
+      min_velocity: 0.1          # 補償を行う最低前進速度指令 [m/s]
+      rpm_timeout: 0.2           # RPM受信途絶で追加補償OFF [s]
+      twist_timeout: 0.5         # Twist受信途絶で追加補償OFF [s]

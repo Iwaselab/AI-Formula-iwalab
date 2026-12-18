@@ -3,14 +3,14 @@
     axis_linear:
       x: 1  # L-Stick Vertical
     scale_linear:
-      x: 2.0 # [m/s]  
+      x: 1.5 # [m/s]  
     scale_linear_turbo:
       x: 3.5 # [m/s]
 
     axis_angular:
       yaw: 3  # R-Stick Horizontal
     scale_angular:
-      yaw: 6.0  # [rad/s]
+      yaw: 4.0  # [rad/s]
 
     enable_button: 6        # L2
     enable_turbo_button: 4  # L1
