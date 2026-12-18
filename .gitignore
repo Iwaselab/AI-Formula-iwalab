@@ -13,3 +13,5 @@ log/
 
 # Python
 *.pyc
+twist_log.csv
+rear_potentiometer_log.csv

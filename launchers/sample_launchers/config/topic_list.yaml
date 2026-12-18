@@ -41,8 +41,11 @@ control:
       normal: "/aiformula_control/handle_controller/cmd_vel"
       coasting: "/aiformula_control/handle_controller/cmd_vel/coasting"
     mpc: "/aiformula_control/extremum_seeking_mpc/cmd_vel"
+    mpc_compensated: "/aiformula_control/rear_caster_compensator/cmd_vel"
     controller_test: "/aiformula_control/controller_test/cmd_vel"
     multiplexed: "/aiformula_control/twist_mux/cmd_vel"
+  debug:
+    rear_caster_compensator: "/aiformula_control/rear_caster_compensator/status"
   twist_mux_lock:
     all: "/aiformula_control/twist_mux/all/lock"
     handle_controller: "/aiformula_control/twist_mux/handle_controller/lock"

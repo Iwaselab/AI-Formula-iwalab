@@ -17,6 +17,9 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
+            'traffic_light_controller = sample_simulator.traffic_light_controller:main',
+            'rear_caster_lag = sample_simulator.rear_caster_lag:main',
+            'simulated_encoder = sample_simulator.simulated_encoder:main',
             'odom_to_gazebo_bridge = sample_simulator.odom_to_gazebo_bridge:main',
         ],
     },

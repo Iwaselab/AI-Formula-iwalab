@@ -76,6 +76,11 @@ def generate_launch_description():
             default_value="true",
             description="If false, skip zed_node completely and use VectorNav IMU for odometry",
         ),
+        DeclareLaunchArgument(
+            "apply_rear_caster_correction",
+            default_value="false",
+            description="Enable rear-caster correction for MPC commands",
+        ),
     )
 
     vehicle_tf_broadcaster = IncludeLaunchDescription(
@@ -114,6 +119,12 @@ def generate_launch_description():
             "camera_resolution": CAMERA_RESOLUTION,
         }.items(),
     )
+    crosswalk_lane_line_manager = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            osp.join(get_package_share_directory("crosswalk_lane_line_manager"),
+                     "launch/crosswalk_lane_line_manager.launch.py"),
+        ),
+    )
     # --- Command input from gamepad --- #
     gamepad_joy = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -137,6 +148,9 @@ def generate_launch_description():
         launch_arguments={
             "use_rviz": "false",
             "use_runtime_monitor": "false",
+            "apply_rear_caster_correction": LaunchConfiguration(
+                "apply_rear_caster_correction"
+            ),
         }.items(),
     )
     motor_controller = IncludeLaunchDescription(
@@ -192,6 +206,7 @@ def generate_launch_description():
         vectornav,
         object_road_detector,
         lane_line_publisher,
+        crosswalk_lane_line_manager,
         gamepad_joy,
         gamepad_teleop,
         twist_mux,

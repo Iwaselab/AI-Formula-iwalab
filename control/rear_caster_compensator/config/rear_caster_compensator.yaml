@@ -1,0 +1,22 @@
+/**:
+  ros__parameters:
+    # Vehicle geometry (wheel.*, caster.*) is loaded from sample_vehicle/config/wheel.yaml.
+    # Shadow-only by default: publish the original MPC Twist unchanged.
+    apply_correction: false
+    # 'yaw_rate' (gyro PI) or 'caster_angle' (previous P control).
+    feedback_mode: yaw_rate
+    yaw_rate_kp: 0.3
+    yaw_rate_ki: 0.5                        # [1/s]
+    max_integral_correction: 0.2            # [rad/s]
+    yaw_rate_reference_time_constant: 0.3   # [s]
+    minimum_speed_for_curvature: 0.3
+    minimum_command_speed_for_correction: 0.1
+    rear_yaw_filter_time_constant: 0.10
+    motion_filter_time_constant: 0.10
+    sensor_timeout: 0.5
+    command_gap_reset_timeout: 0.3
+    angle_error_gain_at_reference_speed: 0.5
+    gain_reference_speed: 1.5
+    angle_error_deadband: 0.01
+    max_yaw_rate_correction: 0.3
+    max_correction_slew_rate: 1.0
