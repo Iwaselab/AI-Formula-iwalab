@@ -33,3 +33,14 @@
       min_velocity: 0.1          # 補償を行う最低前進速度指令 [m/s]
       rpm_timeout: 0.2           # RPM受信途絶で追加補償OFF [s]
       twist_timeout: 0.5         # Twist受信途絶で追加補償OFF [s]
+
+    # ヨーレートのフィードフォワード（gain: 0.0 で無効＝従来動作）
+    yaw_feedforward:
+      gain: 0.0                  # 小数で書く。目標ヨーレート1 rad/sあたりの差動電流 [A/(rad/s)]。試験は 10→20→30 の順
+      max_current: 10.0          # FF電流の上限 [A]（片側）
+      min_velocity: 0.1          # FFを加える最低前進速度指令 [m/s]
+
+    # 前の旋回でたまった積分を、逆向きの指令のときに抜く（time_constant: 0.0 で無効＝従来動作）
+    yaw_integral_bleed:
+      time_constant: 0.0         # 抜く速さの時定数 [s]。試験は 0.3
+      yaw_threshold: 0.05        # |目標ヨーレート| がこれ以上のときだけ抜く [rad/s]

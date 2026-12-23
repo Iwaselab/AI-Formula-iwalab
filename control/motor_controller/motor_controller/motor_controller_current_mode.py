@@ -146,6 +146,7 @@ class MotorController(Node):
         self.e_prev = 0.0
         self.ie = 0.0
         self.u_pd = 0.0
+        self.u_ff = 0.0  # u_pdに含まれるフィードフォワード電流 [A]
 
         # 並進速度PID用状態
         self.V_e_prev = 0.0
@@ -371,6 +372,35 @@ class MotorController(Node):
             "rpm_compensation.twist_timeout", 0.5
         ).value
 
+        # ===============================
+        # ヨーレートのフィードフォワードと積分の持ち越し対策
+        # ===============================
+        # 既定値0.0ではどちらも無効で、従来のPIDと同じ動作になる。
+        self.yaw_ff_gain = float(self.declare_parameter(
+            "yaw_feedforward.gain", 0.0
+        ).value)
+        self.yaw_ff_max_current = float(self.declare_parameter(
+            "yaw_feedforward.max_current", 10.0
+        ).value)
+        self.yaw_ff_min_velocity = float(self.declare_parameter(
+            "yaw_feedforward.min_velocity", 0.1
+        ).value)
+        self.yaw_bleed_time_constant = float(self.declare_parameter(
+            "yaw_integral_bleed.time_constant", 0.0
+        ).value)
+        self.yaw_bleed_threshold = float(self.declare_parameter(
+            "yaw_integral_bleed.yaw_threshold", 0.05
+        ).value)
+        yaw_values = (
+            self.yaw_ff_gain, self.yaw_ff_max_current,
+            self.yaw_ff_min_velocity, self.yaw_bleed_time_constant,
+            self.yaw_bleed_threshold,
+        )
+        if not all(math.isfinite(v) and v >= 0.0 for v in yaw_values):
+            raise ValueError(
+                "Invalid yaw_feedforward or yaw_integral_bleed parameters."
+            )
+
         # 設定ミスによるゼロ除算・負のゲイン等を防ぐ。
         if self.rpm_comp_enabled:
             values = (
@@ -512,6 +542,31 @@ class MotorController(Node):
         """並進速度とヨーレートの目標値が両方とも0なら停止指令。"""
         return self.v_ref == 0.0 and self.omega_ref == 0.0
 
+    def calculate_yaw_feedforward(self) -> float:
+        """目標ヨーレートに比例した差動電流[A]を返す。無効時・指令途絶時は0。"""
+        if (
+            self.yaw_ff_gain == 0.0
+            or self.last_twist_time is None
+            or time.monotonic() - self.last_twist_time
+            > self.twist_command_timeout
+            or self.v_ref < self.yaw_ff_min_velocity
+        ):
+            return 0.0
+        return float(np.clip(
+            self.yaw_ff_gain * self.omega_ref,
+            -self.yaw_ff_max_current,
+            self.yaw_ff_max_current,
+        ))
+
+    def bleed_opposing_yaw_integral(self) -> None:
+        """目標ヨーレートと逆符号の積分（前の旋回の残り）を指数的に減らす。"""
+        if (
+            self.yaw_bleed_time_constant > 0.0
+            and abs(self.omega_ref) >= self.yaw_bleed_threshold
+            and self.omega_ref * self.ie < 0.0
+        ):
+            self.ie *= math.exp(-self.pd_dt / self.yaw_bleed_time_constant)
+
     def control_yaw_rate_callback(self) -> None:
         """
         ヨー角速度偏差から左右差動電流成分を計算する。
@@ -541,11 +596,14 @@ class MotorController(Node):
         stop_command = self.is_stop_command()
         if stop_command:
             self.ie = 0.0
+        self.bleed_opposing_yaw_integral()
+        self.u_ff = self.calculate_yaw_feedforward()
 
         unsaturated_output = (
             self.kp * error
             + self.ki * self.ie
             + self.kd * derivative
+            + self.u_ff
         )
 
         output = float(np.clip(
@@ -1010,6 +1068,8 @@ class MotorController(Node):
             [20] current_comp_left         左RPM補償電流 [A]（全体制限前）
             [21] rpm_comp_alpha            補償適用率 [0〜1]
             [22] rpm_comp_enabled          YAMLスイッチ (0/1)
+            [23] u_ff                      ヨーレートFF電流 [A]（[1]に含まれる）
+            [24] yaw_i_term                ヨーレートPIDの積分項 [A]
 
         [0]〜[14]は既存の順序を維持する。
         [15]〜[18]はスイッチOFF・受信異常時には0となる。
@@ -1041,6 +1101,8 @@ class MotorController(Node):
             float(self.current_comp_left),
             float(self.rpm_comp_alpha),
             float(self.rpm_comp_enabled),
+            float(self.u_ff),
+            float(self.ki * self.ie),
         ]
 
         self.debug_pub.publish(debug_msg)
@@ -1062,6 +1124,7 @@ class MotorController(Node):
 
         self.u_V = 0.0
         self.u_pd = 0.0
+        self.u_ff = 0.0
 
         self.V_ie = 0.0
         self.ie = 0.0
