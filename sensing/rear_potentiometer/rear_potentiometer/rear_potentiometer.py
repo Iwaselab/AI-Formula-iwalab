@@ -53,8 +53,11 @@ class RearPotentiometer(Node):
         potentio_val = 0.0
         # -------- Voltage to Angle -------- #
 
-        val_to_deg_ccw = 0.087
-        val_to_deg_cw = 0.097
+        # 2026-12-22 実機校正: 機構の端(分度器で約±15 deg)でのカウント値から算出
+        # CCW: 15 / (10.78 / 0.087) = 0.121, CW: 15 / (11.77 / 0.097) = 0.124
+        # (旧値 CCW 0.087, CW 0.097 では角度を約3割小さく読んでいた)
+        val_to_deg_ccw = 0.121
+        val_to_deg_cw = 0.124
         max_val = 255
 
         if msg.id == 0x11:
