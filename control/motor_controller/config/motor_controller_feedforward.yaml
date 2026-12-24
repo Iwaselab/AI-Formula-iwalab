@@ -1,0 +1,74 @@
+/aiformula_control/motor_controller:
+  ros__parameters:
+    publish_timer_loop_duration: 0.01  # [s] 制御計算とCAN送信の共通周期
+
+    # 旧版と同じ初期PIDゲイン。FF同定後に調整する。
+    pd:
+      dt: 0.01
+      kp: 6.0
+      ki: 2.0
+      kd: 0.0
+      max_output: 50.0              # 差動電流成分の上限 [A]
+      min_output: -50.0
+      kp_v: 5.0
+      ki_v: 2.0
+      kd_v: 0.0
+      max_output_v: 10.0            # 共通電流成分の上限 [A]
+      min_output_v: -10.0
+
+    # モデル同定用の新しい車体制御器ではRPM補償を使用しない。
+    rpm_compensation:
+      enabled: false
+
+    feedforward:
+      velocity:
+        # f_v(v_ref): 定常走行に必要な共通電流の速度別テーブル。
+        # 同定前はOFF。速度点と電流点は同じ個数を指定する。
+        enabled: false
+        speed_points: [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]  # [m/s]
+        current_points: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # [A] 未同定
+        max_current: 0.0             # FF成分上限 [A]。有効化時に設定
+        # 2026-12-23 地下駐車場6走行（sl013/sl025/slr025/sr013/sr025/srl025）の暫定同定
+        # 目標1.0 m/s、実測0.95〜1.05 m/s、直進指令、|実測yaw rate|<0.04 rad/s。
+        # f_v(1.0 m/s) = 1.72033 A（最終左右指令電流平均の中央値、152点/100 Hz）。
+        # 速度依存性は未同定。短い直進区間の参考値のため、アスファルトで再同定する。
+
+      yaw:
+        # 同定モデル: tau(v)*d(omega)/dt + omega = A(v)*i_omega + B(v)*delta
+        # 定常逆モデル: f_omega = (omega_ref - B(v)*delta)/A(v)
+        # A(v): current_gain、B(v): caster_gain。実測車速で線形補間。
+        # 同定前の0は未設定値。A(v)は全点で正の値を設定する。
+        enabled: false
+        speed_points: [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]  # [m/s]
+        current_gain: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # [(rad/s)/A]
+        caster_gain: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]    # [(rad/s)/rad]
+        max_current: 0.0              # FF成分上限 [A]。有効化時に設定
+        max_curvature: 0.0            # 同定で確認した指令曲率の上限 [1/m]
+        max_caster_angle: 0.0          # 同定で確認した実測舵角の絶対値上限 [rad]
+        caster_zero_offset: 0.0        # センタリングした舵角センサのゼロ点 [rad]
+        # 2026-12-23 地下駐車場6走行の暫定同定（目標車速1.0 m/s）。
+        # モデル: tau*domega/dt + omega = A*i_omega + B*delta + C
+        # i_omega=(右最終指令電流-左最終指令電流)/2、delta=rear_yaw (RAW)。
+        # RPM補償は記録上ON（直進付近で加算あり）。最終指令値を入力に利用。
+        # 1.0 m/s付近でのみ同定した候補値（実測車速0.851〜1.051 m/s）:
+        # current_gain (A)       =  0.00901500  [(rad/s)/A]
+        # caster_gain  (B)       = -1.04190650  [(rad/s)/rad]
+        # bias         (C)       =  0.02187336  [rad/s]
+        # time_constant (tau)    =  0.35891262  [s]（動特性同定用、現行FFでは不要）
+        # caster_zero_offset     =  0.02099359  [rad]（等価オフセット -C/B、実機ゼロ点とは別途照合）
+        # 同値: tau*domega/dt + omega = A*i_omega + B*(delta-caster_zero_offset)
+        # 50 ms等間隔、987点。全走行適合RMSE=0.00804 rad/s、走行別CV RMSE=0.00847 rad/s。
+        # 実測yaw rateの範囲は-0.0619〜+0.1095 rad/s、差動電流-4.05〜+3.09 A。
+        # 指令±0.25 rad/sは十分に追従しておらず、逆モデルの大きな指令への外挿は未検証。
+        # speed_pointsの複数速度の係数、max_current/max_curvature/max_caster_angleは未同定。
+        # アスファルトで再同定するまでenabled=falseおよび実行パラメータを維持する。
+
+    input_timeout:
+      twist: 0.5                    # [s] 途絶時に左右電流を0にする
+      rpm: 0.2                      # [s] 同上
+      imu: 0.2                      # [s] 同上
+      caster: 0.2                   # [s] 途絶時にヨーFFのみ無効化する
+
+    output:
+      max_motor_current: 50.0        # [A] 旧版のドライバ指令上限
+      max_current_slew_rate: 0.0     # [A/s] 0: 変化率制限なし。別途調整可能

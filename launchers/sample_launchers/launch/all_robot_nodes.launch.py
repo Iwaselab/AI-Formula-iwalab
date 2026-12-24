@@ -3,7 +3,7 @@ from launch import LaunchDescription, LaunchContext
 from launch.actions import IncludeLaunchDescription, DeclareLaunchArgument, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, UnlessCondition
 from ament_index_python.packages import get_package_share_directory
 from common_python.launch_util import get_frame_ids_and_topic_names
 
@@ -75,6 +75,11 @@ def generate_launch_description():
             "use_zed_imu",
             default_value="true",
             description="If false, skip zed_node completely and use VectorNav IMU for odometry",
+        ),
+        DeclareLaunchArgument(
+            "use_motor_feedforward",
+            default_value="false",
+            description="Select the model-based motor controller",
         ),
         DeclareLaunchArgument(
             "apply_rear_caster_correction",
@@ -158,6 +163,14 @@ def generate_launch_description():
             osp.join(get_package_share_directory("motor_controller"),
                      "launch/motor_controller.launch.py"),
         ),
+        condition=UnlessCondition(LaunchConfiguration("use_motor_feedforward")),
+    )
+    motor_controller_feedforward = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            osp.join(get_package_share_directory("motor_controller"),
+                     "launch/motor_controller_feedforward.launch.py"),
+        ),
+        condition=IfCondition(LaunchConfiguration("use_motor_feedforward")),
     )
     can_receiver_and_sender = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -211,6 +224,7 @@ def generate_launch_description():
         gamepad_teleop,
         twist_mux,
         motor_controller,
+        motor_controller_feedforward,
         can_receiver_and_sender,
         rear_potentiometer,
         image_compressor,
