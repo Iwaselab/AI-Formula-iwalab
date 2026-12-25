@@ -388,6 +388,9 @@ class MotorController(Node):
         self.yaw_ff_right_bias = float(self.declare_parameter(
             "yaw_feedforward.right_bias", 0.0
         ).value)
+        self.yaw_ff_reference_velocity = float(self.declare_parameter(
+            "yaw_feedforward.reference_velocity", 0.0
+        ).value)
         self.yaw_bleed_time_constant = float(self.declare_parameter(
             "yaw_integral_bleed.time_constant", 0.0
         ).value)
@@ -396,8 +399,8 @@ class MotorController(Node):
         ).value)
         yaw_values = (
             self.yaw_ff_gain, self.yaw_ff_max_current,
-            self.yaw_ff_min_velocity, self.yaw_bleed_time_constant,
-            self.yaw_bleed_threshold,
+            self.yaw_ff_min_velocity, self.yaw_ff_reference_velocity,
+            self.yaw_bleed_time_constant, self.yaw_bleed_threshold,
         )
         if (
             not all(math.isfinite(v) and v >= 0.0 for v in yaw_values)
@@ -552,7 +555,12 @@ class MotorController(Node):
         """
         旋回用の差動電流[A]を返す（左が正）。無効時・停止時・指令途絶時は0。
 
-            i_ff = gain * omega_ref - right_bias
+            i_ff = gain * scale * omega_ref - right_bias
+            scale = min(1, reference_velocity / v_ref)
+
+        同じ電流では後輪角がほぼ同じになり、ヨーレートは速度に比例して増える。
+        そのため、速度指令が reference_velocity を超えたら gain を反比例で下げる。
+        reference_velocity が0なら、速度によらず gain をそのまま使う。
 
         right_bias は、車体が左へ寄る分を打ち消す一定の電流。
         前進指令中は、直進でも旋回でも同じ値を足す。
@@ -565,8 +573,11 @@ class MotorController(Node):
             or self.v_ref < self.yaw_ff_min_velocity
         ):
             return 0.0
+        scale = 1.0
+        if 0.0 < self.yaw_ff_reference_velocity < self.v_ref:
+            scale = self.yaw_ff_reference_velocity / self.v_ref
         return float(np.clip(
-            self.yaw_ff_gain * self.omega_ref - self.yaw_ff_right_bias,
+            self.yaw_ff_gain * scale * self.omega_ref - self.yaw_ff_right_bias,
             -self.yaw_ff_max_current,
             self.yaw_ff_max_current,
         ))
