@@ -385,6 +385,9 @@ class MotorController(Node):
         self.yaw_ff_min_velocity = float(self.declare_parameter(
             "yaw_feedforward.min_velocity", 0.1
         ).value)
+        self.yaw_ff_right_bias = float(self.declare_parameter(
+            "yaw_feedforward.right_bias", 0.0
+        ).value)
         self.yaw_bleed_time_constant = float(self.declare_parameter(
             "yaw_integral_bleed.time_constant", 0.0
         ).value)
@@ -396,7 +399,10 @@ class MotorController(Node):
             self.yaw_ff_min_velocity, self.yaw_bleed_time_constant,
             self.yaw_bleed_threshold,
         )
-        if not all(math.isfinite(v) and v >= 0.0 for v in yaw_values):
+        if (
+            not all(math.isfinite(v) and v >= 0.0 for v in yaw_values)
+            or not math.isfinite(self.yaw_ff_right_bias)
+        ):
             raise ValueError(
                 "Invalid yaw_feedforward or yaw_integral_bleed parameters."
             )
@@ -543,9 +549,16 @@ class MotorController(Node):
         return self.v_ref == 0.0 and self.omega_ref == 0.0
 
     def calculate_yaw_feedforward(self) -> float:
-        """目標ヨーレートに比例した差動電流[A]を返す。無効時・指令途絶時は0。"""
+        """
+        旋回用の差動電流[A]を返す（左が正）。無効時・停止時・指令途絶時は0。
+
+            i_ff = gain * omega_ref - right_bias
+
+        right_bias は、車体が左へ寄る分を打ち消す一定の電流。
+        前進指令中は、直進でも旋回でも同じ値を足す。
+        """
         if (
-            self.yaw_ff_gain == 0.0
+            (self.yaw_ff_gain == 0.0 and self.yaw_ff_right_bias == 0.0)
             or self.last_twist_time is None
             or time.monotonic() - self.last_twist_time
             > self.twist_command_timeout
@@ -553,7 +566,7 @@ class MotorController(Node):
         ):
             return 0.0
         return float(np.clip(
-            self.yaw_ff_gain * self.omega_ref,
+            self.yaw_ff_gain * self.omega_ref - self.yaw_ff_right_bias,
             -self.yaw_ff_max_current,
             self.yaw_ff_max_current,
         ))
