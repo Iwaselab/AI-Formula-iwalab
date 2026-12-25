@@ -36,13 +36,13 @@
 
     # ヨーレートのフィードフォワード（gain: 0.0 で無効＝従来動作）
     yaw_feedforward:
-      gain: 0.0                  # 小数で書く。目標ヨーレート1 rad/sあたりの差動電流 [A/(rad/s)]。試験は 10→20→30 の順
+      gain: 30.0                 # 小数で書く。目標ヨーレート1 rad/sあたりの差動電流 [A/(rad/s)]。試験は 10→20→30 の順
       max_current: 10.0          # FF電流の上限 [A]（片側）
       min_velocity: 0.1          # FFを加える最低前進速度指令 [m/s]
-      right_bias: 0.0            # 前進中つねに右向きに足す差動電流 [A]（0.0 で無効）。試験は gain: 30.0 と 1.25
-      reference_velocity: 0.0    # 速度指令がこれを超えたら gain を反比例で下げる [m/s]（0.0 で無効）。試験は 1.0
+      right_bias: 1.25           # 前進中つねに右向きに足す差動電流 [A]（0.0 で無効）。試験は gain: 30.0 と 1.25
+      reference_velocity: 1.0    # 速度指令がこれを超えたら gain を反比例で下げる [m/s]（0.0 で無効）。試験は 1.0
 
     # 前の旋回でたまった積分を、逆向きの指令のときに抜く（time_constant: 0.0 で無効＝従来動作）
     yaw_integral_bleed:
-      time_constant: 0.0         # 抜く速さの時定数 [s]。試験は 0.3
+      time_constant: 0.3         # 抜く速さの時定数 [s]。試験は 0.3
       yaw_threshold: 0.05        # |目標ヨーレート| がこれ以上のときだけ抜く [rad/s]
